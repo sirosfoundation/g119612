@@ -128,6 +128,11 @@ func (ps *PKCS11Signer) SetKeyID(id string) {
 	ps.keyID = id
 }
 
+// KeyID returns the ID used for key and certificate lookups.
+func (ps *PKCS11Signer) KeyID() string {
+	return ps.keyID
+}
+
 // SetXAdES enables or disables XAdES-B-B compliant signatures.
 func (ps *PKCS11Signer) SetXAdES(enabled bool) {
 	ps.xades = enabled
