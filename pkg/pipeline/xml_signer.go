@@ -45,6 +45,9 @@ func createXMLSigner(args []string) (dsig.XMLSigner, error) {
 			certLabel = args[2]
 		}
 		signer := dsig.NewPKCS11Signer(config, keyLabel, certLabel)
+		if len(args) >= 4 {
+			signer.SetKeyID(args[3])
+		}
 		return signer, nil
 	}
 

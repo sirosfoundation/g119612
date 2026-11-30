@@ -3,6 +3,7 @@ package pipeline
 import (
 	"testing"
 
+	"github.com/sirosfoundation/g119612/pkg/dsig"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,4 +84,21 @@ func TestParseLoteXMLFlags(t *testing.T) {
 		assert.True(t, wantXML)
 		assert.True(t, xmlOnly)
 	})
+}
+
+// The key ID of the publish arguments reaches the XML signer. Dropping it left the
+// default "01", which finds no key on tokens whose IDs differ (a YubiHSM key 0x0301
+// has the PKCS#11 ID 0301) while the JWS signer, which did apply it, found the key.
+func TestCreateXMLSigner_PKCS11KeyID(t *testing.T) {
+	uri := "pkcs11:module=/nonexistent/module.so;pin=1234;token=t"
+
+	signer, err := createXMLSigner([]string{uri, "key", "cert", "0301"})
+	require.NoError(t, err)
+	p, ok := signer.(*dsig.PKCS11Signer)
+	require.True(t, ok)
+	assert.Equal(t, "0301", p.KeyID())
+
+	signer, err = createXMLSigner([]string{uri, "key", "cert"})
+	require.NoError(t, err)
+	assert.Equal(t, "01", signer.(*dsig.PKCS11Signer).KeyID())
 }
