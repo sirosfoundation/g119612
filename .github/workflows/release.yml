@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    # The signer hosts have baseline x86-64 CPUs. ubuntu-latest moved to 26.04, whose builds of
+    # v0.8.0 to v0.8.3 need x86-64-v3, so the release is built on 24.04, as v0.7.0 was.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
@@ -26,6 +28,7 @@ jobs:
           BINARY="tsl-tool-linux-amd64"
           go build -ldflags "-X main.Version=${{ github.ref_name }}" \
             -o "$BINARY" ./cmd/tsl-tool
+          scripts/check-baseline-isa.sh "$BINARY"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

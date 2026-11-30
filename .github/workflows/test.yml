@@ -25,3 +25,25 @@ jobs:
         config: ./.testcoverage.yml
         git-token: ${{ github.ref_name == 'main' && secrets.GITHUB_TOKEN || '' }}
         git-branch: badges
+  baseline-isa:
+    name: baseline-isa (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # ubuntu-24.04 is the image the release is built on and has to pass. On ubuntu-latest the
+    # check reports whether the current image still produces binaries that need more than the
+    # baseline, and its failure is an error annotation in the log and no failed job.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-latest]
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+         go-version-file: go.mod
+    - name: install dependencies
+      run: sudo apt-get update && sudo apt-get install -y libsofthsm2-dev
+    - name: build tsl-tool
+      run: go build -o tsl-tool-linux-amd64 ./cmd/tsl-tool
+    - name: check that the binary needs only the baseline instruction set
+      continue-on-error: ${{ matrix.os == 'ubuntu-latest' }}
+      run: scripts/check-baseline-isa.sh tsl-tool-linux-amd64
