@@ -38,6 +38,13 @@ import (
 //   - ["/path/to/dir", "/cert.pem", "/key.pem", "xml-only"]           # XML only
 //   - publish-lote:
 //   - ["/path/to/dir", "pkcs11:module=/path;pin=1234", "key", "cert"] # JAdES-signed with PKCS#11
+//   - publish-lote:
+//   - ["/path/to/dir", "pkcs11:module=/path;pin=1234", "key", "file:/chain.pem", "0a"] # PKCS#11 key, certificate from a PEM file
+//
+// The PKCS#11 arguments are the URI, key label, certificate label and key ID
+// (hex). A certificate argument "file:<path>" takes the signing certificate,
+// and optionally its chain (leaf first), from a PEM file instead of the token;
+// signing fails if its public key is not the token key's public key.
 func PublishLoTE(pl *Pipeline, ctx *Context, args ...string) (*Context, error) {
 	if len(args) < 1 {
 		return nil, fmt.Errorf("publish-lote requires at least 1 argument: output directory")
@@ -58,6 +65,7 @@ func PublishLoTE(pl *Pipeline, ctx *Context, args ...string) (*Context, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer closeSigner(signer)
 
 	// Check for XML output flags
 	wantXML, xmlOnly := parseLoteXMLFlags(args[1:])
@@ -69,6 +77,7 @@ func PublishLoTE(pl *Pipeline, ctx *Context, args ...string) (*Context, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer closeSigner(xmlSigner)
 	}
 
 	if ctx.LoTEs == nil || ctx.LoTEs.Size() == 0 {
@@ -302,10 +311,17 @@ func createLoTESigner(args []string) (jws.JSONSigner, error) {
 		if len(args) >= 2 {
 			keyLabel = args[1]
 		}
+		certFile := ""
 		if len(args) >= 3 {
-			certLabel = args[2]
+			var err error
+			if certLabel, certFile, err = parsePKCS11CertArg(args[2]); err != nil {
+				return nil, err
+			}
 		}
 		signer := jws.NewPKCS11Signer(config, keyLabel, certLabel)
+		if certFile != "" {
+			signer.SetCertFile(certFile)
+		}
 		if len(args) >= 4 {
 			signer.SetKeyID(args[3])
 		}

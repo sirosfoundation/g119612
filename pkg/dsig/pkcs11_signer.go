@@ -2,6 +2,8 @@ package dsig
 
 import (
 	"crypto"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net/url"
@@ -9,7 +11,9 @@ import (
 	"strings"
 
 	"github.com/ThalesGroup/crypto11"
+	"github.com/beevik/etree"
 	xmldsig "github.com/russellhaering/goxmldsig"
+	"github.com/sirosfoundation/g119612/pkg/utils/x509util"
 )
 
 // PKCS11Signer implements XMLSigner using a PKCS#11 hardware token.
@@ -28,6 +32,10 @@ type PKCS11Signer struct {
 
 	// certLabel is the label used to identify the certificate in the HSM
 	certLabel string
+
+	// certFile, when set, is a PEM file with the signing certificate and
+	// optionally its chain (leaf first), used instead of certLabel.
+	certFile string
 
 	// keyID is the ID for the key and certificate (usually same for both)
 	keyID string
@@ -100,20 +108,16 @@ func (ps *PKCS11Signer) initialize() error {
 	return nil
 }
 
-// Close cleans up any resources associated with the signer.
-// This method prepares the signer for garbage collection by resetting
-// its internal state. Note that the crypto11 context doesn't currently
-// have an explicit Close method, but this function is provided for
-// future-proofing.
-//
-// Returns:
-//   - Always returns nil error (reserved for future implementations)
+// Close closes the signer's PKCS#11 context. The signer can sign again
+// afterwards; it opens a new context on the next Sign.
 func (ps *PKCS11Signer) Close() error {
 	if ps.context != nil {
-		// Context doesn't have a Close method in crypto11,
-		// but we can add it here for future-proofing
+		// Closing the last context for a module finalizes it, so the next
+		// signer starts from a fresh C_Initialize.
+		err := ps.context.Close()
 		ps.initialized = false
 		ps.context = nil
+		return err
 	}
 	return nil
 }
@@ -126,6 +130,14 @@ func (ps *PKCS11Signer) Close() error {
 //   - id: Hex string ID to identify the key and certificate in the HSM
 func (ps *PKCS11Signer) SetKeyID(id string) {
 	ps.keyID = id
+}
+
+// SetCertFile makes the signer take its certificate, and optionally the rest
+// of the chain (leaf first), from a PEM file instead of the token. The token
+// then only has to hold the key pair: no certificate object is read. Sign
+// refuses a certificate whose public key is not the token key's public key.
+func (ps *PKCS11Signer) SetCertFile(path string) {
+	ps.certFile = path
 }
 
 // KeyID returns the ID used for key and certificate lookups.
@@ -187,25 +199,84 @@ func (ps *PKCS11Signer) Sign(xmlData []byte) ([]byte, error) {
 			ps.keyLabel, ps.keyID, err)
 	}
 
-	// Get the certificate by ID and label
+	if privateKey == nil {
+		return nil, fmt.Errorf("no private key found with label '%s' and ID '%s'", ps.keyLabel, ps.keyID)
+	}
+
+	chain, err := ps.certificateChain(idBytes, privateKey)
+	if err != nil {
+		return nil, err
+	}
+
+	// Use XAdES-B-B signing if enabled
+	if ps.xades {
+		return SignXMLWithXAdESChain(xmlData, privateKey, chain)
+	}
+
+	// Fall back to plain XML-DSIG
+	pkcs11Signer, err := xmldsig.NewPKCS11Signer(privateKey, chain[0].Raw, crypto.SHA256)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create PKCS11Signer: %w", err)
+	}
+
+	signed, err := SignXML(xmlData, pkcs11Signer)
+	if err != nil || len(chain) == 1 {
+		return signed, err
+	}
+	return appendKeyInfoCertificates(signed, chain[1:])
+}
+
+// certificateChain returns the signing certificate, leaf first: from the
+// certificate file when one is set, otherwise from the token by label and ID.
+func (ps *PKCS11Signer) certificateChain(idBytes []byte, privateKey crypto11.Signer) ([]*x509.Certificate, error) {
+	if ps.certFile != "" {
+		return x509util.LoadCertificateChainForKey(ps.certFile, privateKey.Public(),
+			fmt.Sprintf("token key %q (ID %q)", ps.keyLabel, ps.keyID))
+	}
 	cert, err := ps.context.FindCertificate(idBytes, []byte(ps.certLabel), nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find certificate with label '%s' and ID '%s': %w",
 			ps.certLabel, ps.keyID, err)
 	}
-
-	// Use XAdES-B-B signing if enabled
-	if ps.xades {
-		return SignXMLWithXAdES(xmlData, privateKey, cert)
+	if cert == nil {
+		return nil, fmt.Errorf("no certificate found with label '%s' and ID '%s'", ps.certLabel, ps.keyID)
 	}
+	return []*x509.Certificate{cert}, nil
+}
 
-	// Fall back to plain XML-DSIG
-	pkcs11Signer, err := xmldsig.NewPKCS11Signer(privateKey, cert.Raw, crypto.SHA256)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create PKCS11Signer: %w", err)
+// appendKeyInfoCertificates adds the rest of the chain to the X509Data of the
+// signature's KeyInfo. KeyInfo is outside the enveloped reference, so the
+// signature stays valid.
+func appendKeyInfoCertificates(signed []byte, extra []*x509.Certificate) ([]byte, error) {
+	doc := etree.NewDocument()
+	if err := doc.ReadFromBytes(signed); err != nil {
+		return nil, fmt.Errorf("failed to parse signed XML: %w", err)
 	}
-
-	return SignXML(xmlData, pkcs11Signer)
+	var x509Data *etree.Element
+	for _, sig := range doc.Root().ChildElements() {
+		if sig.Tag != "Signature" {
+			continue
+		}
+		for _, ki := range sig.ChildElements() {
+			if ki.Tag != "KeyInfo" {
+				continue
+			}
+			for _, xd := range ki.ChildElements() {
+				if xd.Tag == "X509Data" {
+					x509Data = xd
+				}
+			}
+		}
+	}
+	if x509Data == nil {
+		return nil, fmt.Errorf("signed XML has no KeyInfo/X509Data to add the certificate chain to")
+	}
+	for _, c := range extra {
+		el := x509Data.CreateElement("X509Certificate")
+		el.Space = x509Data.Space
+		el.SetText(base64.StdEncoding.EncodeToString(c.Raw))
+	}
+	return doc.WriteToBytes()
 }
 
 // ExtractPKCS11Config extracts a PKCS#11 configuration from a URI.
