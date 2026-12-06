@@ -300,7 +300,48 @@ schemeName:
 schemeType: "http://uri.etsi.org/TrstSvc/TrustedList/TSLType/EUgeneric"
 territory: "SE"
 sequenceNumber: 1
+validityDays: 180                 # Optional, default 180, max 3650
+distributionPoints:               # Optional (clause 6.3.16); the first entry names the published file
+  - "https://trust.example.com/my-scheme.json"
 ```
+
+The explicit scheme information of ETSI TS 119 602 V1.1.1 Table 1 is set with
+these optional keys. Each one is written to both the JSON and the XML output:
+
+```yaml
+schemeOperatorAddress:            # SchemeOperatorAddress (clause 6.3.5)
+  language: en                    # Optional, default "en"; applies to postal and electronic
+  postal:
+    streetAddress: "Example Street 1"
+    locality: "Stockholm"
+    postalCode: "111 22"          # Optional
+    countryName: "SE"
+  electronic:
+    - "mailto:operator@example.com"
+    - "https://operator.example.com"
+schemeInformationURI:             # SchemeInformationURI (clause 6.3.7)
+  - language: en
+    value: "https://operator.example.com/scheme"
+statusDeterminationApproach: "https://operator.example.com/status"   # clause 6.3.8
+schemeTypeCommunityRules:         # SchemeTypeCommunityRules (clause 6.3.9)
+  - language: en
+    value: "https://operator.example.com/rules"
+policyOrLegalNotice:              # PolicyOrLegalNotice (clause 6.3.11)
+  policies:                       # Policy URIs, or ...
+    - language: en
+      value: "https://operator.example.com/policy"
+  # legalNotices:                 # ... legal notice texts, not both
+  #   - language: en
+  #     value: "Text of the legal notice"
+```
+
+For the EU LoTE types of Annexes D to I (`http://uri.etsi.org/19602/LoTEType/EUPIDProvidersList`,
+`EUWalletProvidersList`, `EUWRPACProvidersList`, `EUWRPRCProvidersList`, `EUPubEAAProvidersList`,
+`EURegistrarsAndRegistersList`), `statusDeterminationApproach` and `schemeTypeCommunityRules`
+default to the annex values when they are not set. An explicit value replaces the default.
+
+`schemeOperatorAddress`, when set, needs `postal.streetAddress`, `postal.locality`, `postal.countryName`
+and at least one `electronic` entry. An unknown key, or a second YAML document, in `scheme.yaml` is an error.
 
 **entity.yaml:**
 ```yaml

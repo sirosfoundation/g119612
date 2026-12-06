@@ -117,6 +117,11 @@ type TEAddress struct {
 type PolicyOrLegalNoticeItem struct {
 	LoTEPolicy      *NonEmptyMultiLangURI `json:"LoTEPolicy,omitempty"`
 	LoTELegalNotice string                `json:"LoTELegalNotice,omitempty"`
+
+	// LoTELegalNoticeLang is the language of LoTELegalNotice. The JSON
+	// schema carries the notice as a plain string; the XML schema requires
+	// xml:lang on it, so the language is kept for the XML form only.
+	LoTELegalNoticeLang string `json:"-"`
 }
 
 // --- Pointer types ---
