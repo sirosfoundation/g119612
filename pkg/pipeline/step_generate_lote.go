@@ -141,6 +141,9 @@ func GenerateLoTE(pl *Pipeline, ctx *Context, args ...string) (*Context, error) 
 			return nil, fmt.Errorf("invalid distributionPoint %q in scheme.yaml: %w", dp, err)
 		}
 	}
+	if err := validateSchemeOperatorAddress(scheme.SchemeOperatorAddress); err != nil {
+		return nil, err
+	}
 	policy, err := schemePolicyOrLegalNotice(scheme.PolicyOrLegalNotice)
 	if err != nil {
 		return nil, err
@@ -423,6 +426,36 @@ func addressToSchemeOperatorAddress(addr *LoTESchemeOperatorAddress) *etsi119602
 	return a
 }
 
+// validateSchemeOperatorAddress checks that a supplied scheme operator
+// address has the elements both the JSON and the XML schema require.
+func validateSchemeOperatorAddress(addr *LoTESchemeOperatorAddress) error {
+	if addr == nil {
+		return nil
+	}
+	var missing []string
+	if addr.Postal.StreetAddress == "" {
+		missing = append(missing, "postal.streetAddress")
+	}
+	if addr.Postal.Locality == "" {
+		missing = append(missing, "postal.locality")
+	}
+	if addr.Postal.CountryName == "" {
+		missing = append(missing, "postal.countryName")
+	}
+	if len(addr.Electronic) == 0 {
+		missing = append(missing, "electronic")
+	}
+	for i, e := range addr.Electronic {
+		if e == "" {
+			missing = append(missing, fmt.Sprintf("electronic[%d]", i))
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("scheme.yaml schemeOperatorAddress is missing %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 // schemePolicyOrLegalNotice converts the YAML policyOrLegalNotice block.
 // Clause 6.3.11 allows policy pointers or legal notice texts, not both.
 func schemePolicyOrLegalNotice(p *LoTEPolicyOrLegalNotice) ([]etsi119602.PolicyOrLegalNoticeItem, error) {
@@ -452,8 +485,18 @@ func schemePolicyOrLegalNotice(p *LoTEPolicyOrLegalNotice) ([]etsi119602.PolicyO
 func decodeYAMLStrict(data []byte, v any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
+	if err := dec.Decode(v); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
 		return err
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("unexpected YAML document after the first one")
 	}
 	return nil
 }

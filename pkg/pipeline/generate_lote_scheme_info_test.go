@@ -352,3 +352,49 @@ distributionPoints:
 	}
 	assert.Contains(t, xmlDoc, "<DistributionPoints>")
 }
+
+func TestGenerateLoTE_IncompleteSchemeOperatorAddressRefused(t *testing.T) {
+	tests := map[string]struct{ address, missing string }{
+		"no electronic": {`  postal:
+    streetAddress: "Storgatan 1"
+    locality: "Stockholm"
+    countryName: "SE"
+`, "electronic"},
+		"no locality": {`  postal:
+    streetAddress: "Storgatan 1"
+    countryName: "SE"
+  electronic:
+    - "mailto:operator@example.com"
+`, "postal.locality"},
+		"no street or country": {`  postal:
+    locality: "Stockholm"
+  electronic:
+    - "mailto:operator@example.com"
+`, "postal.streetAddress, postal.countryName"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			schemeYAML := schemeInfoBaseYAML + `schemeType: "http://example.com/lote"
+schemeOperatorAddress:
+` + tt.address
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "scheme.yaml"), []byte(schemeYAML), 0600))
+			_, err := GenerateLoTE(nil, NewContext(), dir)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "schemeOperatorAddress is missing "+tt.missing)
+		})
+	}
+}
+
+func TestGenerateLoTE_SecondYAMLDocumentRefused(t *testing.T) {
+	dir := t.TempDir()
+	schemeYAML := schemeInfoBaseYAML + `schemeType: "http://example.com/lote"
+---
+unknownKey: true
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "scheme.yaml"), []byte(schemeYAML), 0600))
+	_, err := GenerateLoTE(nil, NewContext(), dir)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), filepath.Join(dir, "scheme.yaml"))
+	assert.Contains(t, err.Error(), "unexpected YAML document")
+}

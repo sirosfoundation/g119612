@@ -340,7 +340,8 @@ For the EU LoTE types of Annexes D to I (`http://uri.etsi.org/19602/LoTEType/EUP
 `EURegistrarsAndRegistersList`), `statusDeterminationApproach` and `schemeTypeCommunityRules`
 default to the annex values when they are not set. An explicit value replaces the default.
 
-An unknown key in `scheme.yaml` is an error.
+`schemeOperatorAddress`, when set, needs `postal.streetAddress`, `postal.locality`, `postal.countryName`
+and at least one `electronic` entry. An unknown key, or a second YAML document, in `scheme.yaml` is an error.
 
 **entity.yaml:**
 ```yaml
