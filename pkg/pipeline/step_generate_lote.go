@@ -144,6 +144,9 @@ func GenerateLoTE(pl *Pipeline, ctx *Context, args ...string) (*Context, error) 
 	if err := validateSchemeOperatorAddress(scheme.SchemeOperatorAddress); err != nil {
 		return nil, err
 	}
+	if err := validateMultiLang(scheme); err != nil {
+		return nil, err
+	}
 	policy, err := schemePolicyOrLegalNotice(scheme.PolicyOrLegalNotice)
 	if err != nil {
 		return nil, err
@@ -452,6 +455,33 @@ func validateSchemeOperatorAddress(addr *LoTESchemeOperatorAddress) error {
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("scheme.yaml schemeOperatorAddress is missing %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// validateMultiLang checks that every multilingual scheme entry has both a
+// language and a value; the XML schema requires xml:lang and non-empty
+// content on each.
+func validateMultiLang(scheme LoTESchemeMetadata) error {
+	type multiLangList struct {
+		key     string
+		entries []MultiLangName
+	}
+	lists := []multiLangList{
+		{"schemeInformationURI", scheme.SchemeInformationURI},
+		{"schemeTypeCommunityRules", scheme.SchemeTypeCommunityRules},
+	}
+	if p := scheme.PolicyOrLegalNotice; p != nil {
+		lists = append(lists,
+			multiLangList{"policyOrLegalNotice.policies", p.Policies},
+			multiLangList{"policyOrLegalNotice.legalNotices", p.LegalNotices})
+	}
+	for _, l := range lists {
+		for i, n := range l.entries {
+			if n.Language == "" || n.Value == "" {
+				return fmt.Errorf("scheme.yaml %s[%d] needs both language and value", l.key, i)
+			}
+		}
 	}
 	return nil
 }

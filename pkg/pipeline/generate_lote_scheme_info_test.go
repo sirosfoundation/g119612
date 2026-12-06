@@ -398,3 +398,34 @@ unknownKey: true
 	assert.Contains(t, err.Error(), filepath.Join(dir, "scheme.yaml"))
 	assert.Contains(t, err.Error(), "unexpected YAML document")
 }
+
+func TestGenerateLoTE_IncompleteMultiLangEntryRefused(t *testing.T) {
+	tests := map[string]struct{ yaml, key string }{
+		"information URI without value": {`schemeInformationURI:
+  - language: en
+`, "schemeInformationURI[0]"},
+		"community rules without language": {`schemeTypeCommunityRules:
+  - value: "https://operator.example.com/rules"
+`, "schemeTypeCommunityRules[0]"},
+		"policy without value": {`policyOrLegalNotice:
+  policies:
+    - language: en
+`, "policyOrLegalNotice.policies[0]"},
+		"legal notice without language": {`policyOrLegalNotice:
+  legalNotices:
+    - language: en
+      value: "Notice"
+    - value: "Notice"
+`, "policyOrLegalNotice.legalNotices[1]"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			schemeYAML := schemeInfoBaseYAML + "schemeType: \"http://example.com/lote\"\n" + tt.yaml
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "scheme.yaml"), []byte(schemeYAML), 0600))
+			_, err := GenerateLoTE(nil, NewContext(), dir)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.key+" needs both language and value")
+		})
+	}
+}
