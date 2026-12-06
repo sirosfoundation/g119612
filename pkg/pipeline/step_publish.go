@@ -39,6 +39,11 @@ import (
 //   - publish:/path/to/output/dir  # Publish all TSLs to the specified directory
 //   - publish:["/path/to/output/dir", "/path/to/cert.pem", "/path/to/key.pem"]  # With XAdES signatures (default)
 //   - publish:["/path/to/output/dir", "/path/to/cert.pem", "/path/to/key.pem", "xades:false"]  # Plain XML-DSIG
+//   - publish:["/path/to/output/dir", "pkcs11:module=/path;pin=1234", "key-label", "cert-label", "0a"]  # PKCS#11 key and token certificate
+//   - publish:["/path/to/output/dir", "pkcs11:module=/path;pin=1234", "key-label", "file:/path/chain.pem", "0a"]  # PKCS#11 key, certificate (chain) from a PEM file
+//
+// With "file:" the certificate is not read from the token, and signing fails if
+// its public key is not the token key's public key.
 func PublishTSL(pl *Pipeline, ctx *Context, args ...string) (*Context, error) {
 	if len(args) < 1 {
 		return ctx, fmt.Errorf("missing argument: directory path")
@@ -92,19 +97,27 @@ func PublishTSL(pl *Pipeline, ctx *Context, args ...string) (*Context, error) {
 		if pkcs11Config != nil {
 			keyLabel := "default-key"
 			certLabel := "default-cert"
+			certFile := ""
 			keyID := "01" // Default key ID
 			if len(args) >= 3 {
 				keyLabel = args[2]
 			}
 			if len(args) >= 4 {
-				certLabel = args[3]
+				var err error
+				if certLabel, certFile, err = parsePKCS11CertArg(args[3]); err != nil {
+					return ctx, err
+				}
 			}
 			if len(args) >= 5 {
 				keyID = args[4]
 			}
 			pkcs11Signer := dsig.NewPKCS11Signer(pkcs11Config, keyLabel, certLabel)
+			if certFile != "" {
+				pkcs11Signer.SetCertFile(certFile)
+			}
 			pkcs11Signer.SetKeyID(keyID)
 			pkcs11Signer.SetXAdES(xadesEnabled)
+			defer closeSigner(pkcs11Signer)
 			signer = pkcs11Signer
 		}
 	}

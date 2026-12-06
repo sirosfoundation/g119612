@@ -215,7 +215,7 @@ func main() {
 	pkcs11URI := flag.String("pkcs11-uri", "", "PKCS#11 URI (with -selfsign-cert)")
 	keyLabel := flag.String("key-label", "signing-key", "PKCS#11 key label (with -selfsign-cert)")
 	keyID := flag.String("key-id", "01", "PKCS#11 key ID in hex (with -selfsign-cert)")
-	certLabel := flag.String("cert-label", "", "Store the certificate in the token under this label (with -selfsign-cert)")
+	certLabel := flag.String("cert-label", "", "Also store the certificate in the token under this label (with -selfsign-cert); without it the token is not written to")
 	subject := flag.String("subject", "", "Certificate common name (with -selfsign-cert)")
 	days := flag.Int("days", 1095, "Certificate validity in days (with -selfsign-cert)")
 

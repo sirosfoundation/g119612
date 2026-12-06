@@ -127,6 +127,34 @@ func TestSelfSignCertificate(t *testing.T) {
 		assert.True(t, tokenKey.Equal(stored.PublicKey))
 	})
 
+	// A token holding only a key pair, as with a signing-only YubiHSM auth
+	// key that cannot write opaque objects: the certificate is issued for the
+	// token key and handed back, and no certificate object is created.
+	t.Run("key-only token gets no certificate object", func(t *testing.T) {
+		require.NoError(t, helper.GenerateKeyPair("key-only", "02", "EC:prime256v1"))
+		keyOnlyID := []byte{0x02}
+
+		cert, pemBytes, err := dsig.SelfSignCertificate(config, dsig.SelfSignedCertOptions{
+			KeyLabel: "key-only",
+			KeyID:    "02",
+			Subject:  pkix.Name{CommonName: "Key Only"},
+			Validity: 24 * time.Hour,
+		})
+		require.NoError(t, err)
+		assert.Contains(t, string(pemBytes), "BEGIN CERTIFICATE")
+
+		pair, err := ctx.FindKeyPair(keyOnlyID, []byte("key-only"))
+		require.NoError(t, err)
+		require.NotNil(t, pair)
+		assert.True(t, pair.Public().(equaler).Equal(cert.PublicKey),
+			"certificate must describe the token key")
+		assert.NoError(t, cert.CheckSignatureFrom(cert), "token key must have signed the certificate")
+
+		stored, err := ctx.FindCertificate(keyOnlyID, nil, nil)
+		require.NoError(t, err)
+		assert.Nil(t, stored, "no certificate object may be written without a cert label")
+	})
+
 	t.Run("missing key is an error", func(t *testing.T) {
 		_, _, err := dsig.SelfSignCertificate(config, dsig.SelfSignedCertOptions{
 			KeyLabel: "no-such-key",

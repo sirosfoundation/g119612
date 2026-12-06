@@ -64,6 +64,7 @@ func SelfSignCertificate(config *crypto11.Config, opts SelfSignedCertOptions) (*
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to configure PKCS#11 context: %w", err)
 	}
+	defer func() { _ = ctx.Close() }()
 
 	signer, err := ctx.FindKeyPair(idBytes, []byte(opts.KeyLabel))
 	if err != nil {

@@ -272,6 +272,57 @@ Generate a LoTE from a directory structure:
     - /var/www/html/lote
 ```
 
+### Signing with a PKCS#11 Token
+
+`publish`, `publish-lote` and `publish-lotl` sign with a key in a PKCS#11 token when the
+signing arguments start with a `pkcs11:` URI, followed by the key label, the certificate
+and the key ID (hex):
+
+```yaml
+- publish-lote:
+    - /var/www/html/lote
+    - "pkcs11:module=/usr/lib/softhsm/libsofthsm2.so;pin=1234;token=signer"
+    - list-signing-key          # key label
+    - list-signing-cert         # certificate object label in the token
+    - "0a"                      # key ID
+```
+
+To keep the certificate out of the token, give `file:` and a PEM file in place of the
+certificate label. The file holds the signing certificate and optionally the rest of its
+chain, leaf first:
+
+```yaml
+- publish-lote:
+    - /var/www/html/lote
+    - "pkcs11:module=/usr/lib/x86_64-linux-gnu/pkcs11/yubihsm_pkcs11.so;pin=0002password"
+    - list-signing-key
+    - "file:/etc/trust-lists/list-signer-chain.pem"
+    - "0a"
+    - xml
+```
+
+The token then only has to give access to the key pair: signing reads the public key and
+signs, and no certificate object is read. On a YubiHSM 2 a signing-only authentication key
+is enough; it needs no `get-opaque` or `put-opaque` capability. The whole chain goes into
+the JWS `x5c` header and into the XML signature's `KeyInfo/X509Data`. Before signing, the
+certificate's public key is compared with the token key's public key; if they differ,
+signing fails with an error naming the certificate file and the key label, and nothing is
+published. For `publish` (TSL) the same arguments follow the output directory.
+
+`tsl-tool -selfsign-cert` issues a self-signed certificate for a key that already exists in
+the token, signed by that key:
+
+```bash
+tsl-tool -selfsign-cert -pkcs11-uri "pkcs11:module=...;pin=..." \
+  -key-label list-signing-key -key-id 0a -subject "Trust List Signer" \
+  -output list-signer.pem
+```
+
+Without `-cert-label` the certificate is only written to `-output` (or stdout) and the
+token is not written to, so this also works with a signing-only authentication key. With
+`-cert-label` the certificate is also stored in the token under that label, replacing any
+certificate with the same label and ID.
+
 ### LoTE Source Directory Structure
 
 The `generate-lote` step expects a directory with YAML metadata and identity files:

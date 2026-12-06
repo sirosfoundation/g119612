@@ -13,6 +13,7 @@ import (
 
 	"github.com/ThalesGroup/crypto11"
 	jose "github.com/go-jose/go-jose/v4"
+	"github.com/sirosfoundation/g119612/pkg/utils/x509util"
 )
 
 // PKCS11Signer signs JSON payloads using a PKCS#11 hardware token.
@@ -22,6 +23,7 @@ type PKCS11Signer struct {
 	context   *crypto11.Context
 	keyLabel  string
 	certLabel string
+	certFile  string
 	keyID     string
 	jades     bool // JAdES-B-B compliance (default: true)
 }
@@ -41,6 +43,15 @@ func NewPKCS11Signer(config *crypto11.Config, keyLabel, certLabel string) *PKCS1
 // SetKeyID sets the hex ID for key and certificate lookups.
 func (s *PKCS11Signer) SetKeyID(id string) {
 	s.keyID = id
+}
+
+// SetCertFile makes the signer take its certificate, and optionally the rest
+// of the chain (leaf first), from a PEM file instead of the token. The chain
+// goes into the x5c header. The token then only has to hold the key pair: no
+// certificate object is read. Sign refuses a certificate whose public key is
+// not the token key's public key.
+func (s *PKCS11Signer) SetCertFile(path string) {
+	s.certFile = path
 }
 
 // SetJAdES enables or disables JAdES-B-B compliant headers (iat, x5t#S256).
@@ -69,15 +80,11 @@ func (s *PKCS11Signer) Sign(payload []byte) (string, error) {
 			s.keyLabel, s.keyID)
 	}
 
-	cert, err := s.context.FindCertificate(idBytes, []byte(s.certLabel), nil)
+	chain, err := s.certificateChain(idBytes, privateKey)
 	if err != nil {
-		return "", fmt.Errorf("failed to find certificate with label %q and ID %q: %w",
-			s.certLabel, s.keyID, err)
+		return "", err
 	}
-	if cert == nil {
-		return "", fmt.Errorf("no certificate found with label %q and ID %q",
-			s.certLabel, s.keyID)
-	}
+	cert := chain[0]
 
 	alg, err := algorithmForPublicKey(cert.PublicKey)
 	if err != nil {
@@ -93,7 +100,7 @@ func (s *PKCS11Signer) Sign(payload []byte) (string, error) {
 
 	signingKey := jose.SigningKey{Algorithm: alg, Key: opaque}
 	opts := &jose.SignerOptions{}
-	opts.WithHeader("x5c", [][]byte{cert.Raw})
+	opts.WithHeader("x5c", certsToX5C(chain))
 
 	if s.jades {
 		addJAdESHeaders(opts, cert)
@@ -109,6 +116,25 @@ func (s *PKCS11Signer) Sign(payload []byte) (string, error) {
 		return "", fmt.Errorf("JWS signing failed: %w", err)
 	}
 	return obj.CompactSerialize()
+}
+
+// certificateChain returns the signing certificate, leaf first: from the
+// certificate file when one is set, otherwise from the token by label and ID.
+func (s *PKCS11Signer) certificateChain(idBytes []byte, privateKey crypto11.Signer) ([]*x509.Certificate, error) {
+	if s.certFile != "" {
+		return x509util.LoadCertificateChainForKey(s.certFile, privateKey.Public(),
+			fmt.Sprintf("token key %q (ID %q)", s.keyLabel, s.keyID))
+	}
+	cert, err := s.context.FindCertificate(idBytes, []byte(s.certLabel), nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find certificate with label %q and ID %q: %w",
+			s.certLabel, s.keyID, err)
+	}
+	if cert == nil {
+		return nil, fmt.Errorf("no certificate found with label %q and ID %q",
+			s.certLabel, s.keyID)
+	}
+	return []*x509.Certificate{cert}, nil
 }
 
 // pkcs11OpaqueSigner wraps a crypto11.Signer to implement jose.OpaqueSigner.
@@ -219,7 +245,9 @@ func parseECDSASignature(derSig []byte) (*big.Int, *big.Int, error) {
 // Close releases any PKCS#11 resources.
 func (s *PKCS11Signer) Close() error {
 	if s.context != nil {
+		err := s.context.Close()
 		s.context = nil
+		return err
 	}
 	return nil
 }

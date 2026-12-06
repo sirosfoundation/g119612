@@ -252,6 +252,28 @@ func (h *SoftHSMTestHelper) GenerateAndImportTestCert(keyLabel, certLabel, keyID
 	return nil
 }
 
+// GenerateKeyPair generates a key pair in the token and nothing else: no
+// certificate object is written. keyType is a pkcs11-tool key type such as
+// "EC:prime256v1" or "rsa:2048".
+func (h *SoftHSMTestHelper) GenerateKeyPair(keyLabel, keyID, keyType string) error {
+	if !h.initialized {
+		return fmt.Errorf("SoftHSM token not initialized")
+	}
+	if _, err := exec.LookPath("pkcs11-tool"); err != nil {
+		return fmt.Errorf("pkcs11-tool not found in PATH, required for testing: %w", err)
+	}
+	cmd := exec.Command("pkcs11-tool", "--module", h.LibPath,
+		"--token-label", h.TokenName,
+		"--login", "--pin", h.UserPIN,
+		"--keypairgen", "--key-type", keyType,
+		"--id", keyID,
+		"--label", keyLabel)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to generate keypair in token: %w, output: %s", err, output)
+	}
+	return nil
+}
+
 // Cleanup removes the temporary directory and token
 func (h *SoftHSMTestHelper) Cleanup() error {
 	if h.TokenDir != "" {

@@ -44,6 +44,17 @@ const (
 //   - signer: crypto.Signer for signing (e.g., *rsa.PrivateKey or PKCS#11 opaque signer)
 //   - cert: X.509 certificate of the signer
 func SignXMLWithXAdES(xmlData []byte, signer crypto.Signer, cert *x509.Certificate) ([]byte, error) {
+	return SignXMLWithXAdESChain(xmlData, signer, []*x509.Certificate{cert})
+}
+
+// SignXMLWithXAdESChain is SignXMLWithXAdES with a certificate chain, leaf
+// first. The leaf is the signing certificate; every certificate in the chain
+// is written to KeyInfo/X509Data in order.
+func SignXMLWithXAdESChain(xmlData []byte, signer crypto.Signer, chain []*x509.Certificate) ([]byte, error) {
+	if len(chain) == 0 || chain[0] == nil {
+		return nil, fmt.Errorf("XAdES signing requires a certificate")
+	}
+	cert := chain[0]
 	doc := etree.NewDocument()
 	if err := doc.ReadFromBytes(xmlData); err != nil {
 		return nil, fmt.Errorf("failed to parse XML: %w", err)
@@ -101,7 +112,7 @@ func SignXMLWithXAdES(xmlData []byte, signer crypto.Signer, cert *x509.Certifica
 	}
 
 	// Build the complete Signature element
-	sig := buildSignatureElement(signedInfo, sigBytes, cert, object, sigID)
+	sig := buildSignatureElement(signedInfo, sigBytes, chain, object, sigID)
 
 	// Append signature to a copy of the root
 	result := root.Copy()
@@ -223,7 +234,7 @@ func buildSignedInfo(docDigest, signedPropsDigest []byte, signedPropsID, sigID, 
 }
 
 // buildSignatureElement assembles the complete ds:Signature element.
-func buildSignatureElement(signedInfo *etree.Element, rawSignature []byte, cert *x509.Certificate, object *etree.Element, sigID string) *etree.Element {
+func buildSignatureElement(signedInfo *etree.Element, rawSignature []byte, chain []*x509.Certificate, object *etree.Element, sigID string) *etree.Element {
 	sig := etree.NewElement("ds:Signature")
 	sig.CreateAttr("xmlns:ds", dsigNamespace)
 	sig.CreateAttr("Id", sigID)
@@ -237,8 +248,10 @@ func buildSignatureElement(signedInfo *etree.Element, rawSignature []byte, cert 
 	// KeyInfo
 	keyInfo := sig.CreateElement("ds:KeyInfo")
 	x509Data := keyInfo.CreateElement("ds:X509Data")
-	x509Cert := x509Data.CreateElement("ds:X509Certificate")
-	x509Cert.SetText(base64.StdEncoding.EncodeToString(cert.Raw))
+	for _, cert := range chain {
+		x509Cert := x509Data.CreateElement("ds:X509Certificate")
+		x509Cert.SetText(base64.StdEncoding.EncodeToString(cert.Raw))
+	}
 
 	// Object (containing QualifyingProperties)
 	sig.AddChild(object)
