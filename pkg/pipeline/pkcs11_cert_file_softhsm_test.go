@@ -288,16 +288,25 @@ func TestPKCS11CertFile_MismatchedCertRefused(t *testing.T) {
 	assert.Contains(t, err.Error(), f.otherFile)
 	assert.Contains(t, err.Error(), f.keyLabel)
 
-	// Nothing is published.
-	ctx := NewContext()
-	ctx.EnsureLoTEs()
-	ctx.LoTEs.Push(minimalLoTEForSigning())
-	out := t.TempDir()
-	_, err = PublishLoTE(nil, ctx, out, f.uri, f.keyLabel, "file:"+f.otherFile, f.keyID, "xml")
-	require.Error(t, err)
-	entries, err := os.ReadDir(out)
-	require.NoError(t, err)
-	assert.Empty(t, entries)
+	// Nothing is published, for a LoTE or a LoTL (publish-lotl).
+	for name, ctx := range map[string]*Context{"lote": NewContext(), "lotl": NewContext()} {
+		t.Run("publish "+name, func(t *testing.T) {
+			if name == "lote" {
+				ctx.EnsureLoTEs()
+				ctx.LoTEs.Push(minimalLoTEForSigning())
+			} else {
+				ctx.EnsureLoTLs()
+				ctx.LoTLs.Push(validLoTL())
+			}
+			out := t.TempDir()
+			_, err := PublishLoTE(nil, ctx, out, f.uri, f.keyLabel, "file:"+f.otherFile, f.keyID, "xml")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), f.otherFile)
+			entries, err := os.ReadDir(out)
+			require.NoError(t, err)
+			assert.Empty(t, entries)
+		})
+	}
 }
 
 func TestPKCS11CertFile_MissingFileRefused(t *testing.T) {

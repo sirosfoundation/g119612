@@ -190,10 +190,9 @@ func PublishLoTE(pl *Pipeline, ctx *Context, args ...string) (*Context, error) {
 				}
 
 				jsonPath := filepath.Join(outputDir, basename+".json")
-				if err := os.WriteFile(jsonPath, jsonData, 0640); err != nil {
-					return nil, fmt.Errorf("failed to write LoTL JSON: %w", err)
-				}
 
+				// Sign before writing anything, so a signing failure
+				// publishes nothing for this list.
 				if signer != nil {
 					compact, err := signer.Sign(jsonData)
 					if err != nil {
@@ -202,6 +201,10 @@ func PublishLoTE(pl *Pipeline, ctx *Context, args ...string) (*Context, error) {
 					if err := os.WriteFile(jsonPath+".jws", []byte(compact), 0640); err != nil {
 						return nil, fmt.Errorf("failed to write signed LoTL JWS: %w", err)
 					}
+				}
+
+				if err := os.WriteFile(jsonPath, jsonData, 0640); err != nil {
+					return nil, fmt.Errorf("failed to write LoTL JSON: %w", err)
 				}
 
 				if pl != nil && pl.Logger != nil {
