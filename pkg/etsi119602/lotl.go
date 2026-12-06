@@ -80,3 +80,55 @@ func (l *ListOfTrustedLists) MarshalLoTL() ([]byte, error) {
 func (l *ListOfTrustedLists) MarshalLoTLIndent() ([]byte, error) {
 	return json.MarshalIndent(LoTEDocument{LoTE: *l}, "", "  ")
 }
+
+// AnnexSchemeRules holds the StatusDeterminationApproach (clause 6.3.8) and
+// SchemeTypeCommunityRules (clause 6.3.9) values that ETSI TS 119 602 V1.1.1
+// Annexes D to I fix for each EU LoTE type.
+type AnnexSchemeRules struct {
+	StatusDeterminationApproach string
+	SchemeTypeCommunityRules    string
+}
+
+// annexSchemeRules maps each Annex D–I LoTE type to its annex values. The
+// URIs are copied verbatim from ETSI TS 119 602 V1.1.1.
+var annexSchemeRules = map[string]AnnexSchemeRules{
+	// Annex D. The community rules URI is "PIDProviders", not
+	// "PIDProvidersList", in the spec.
+	LoTETypePIDProviders: {
+		StatusDeterminationApproach: "http://uri.etsi.org/19602/PIDProvidersList/StatusDetn/EU",
+		SchemeTypeCommunityRules:    "http://uri.etsi.org/19602/PIDProviders/schemerules/EU",
+	},
+	// Annex E.
+	LoTETypeWalletProviders: {
+		StatusDeterminationApproach: "http://uri.etsi.org/19602/WalletProvidersList/StatusDetn/EU",
+		SchemeTypeCommunityRules:    "http://uri.etsi.org/19602/WalletProvidersList/schemerules/EU",
+	},
+	// Annex F.
+	LoTETypeWRPACProviders: {
+		StatusDeterminationApproach: "http://uri.etsi.org/19602/WRPACProvidersList/StatusDetn/EU",
+		SchemeTypeCommunityRules:    "http://uri.etsi.org/19602/WRPACProvidersList/schemerules/EU",
+	},
+	// Annex G.
+	LoTETypeWRPRCProviders: {
+		// "WRPRCrovidersList" is the spec's own spelling in V1.1.1.
+		StatusDeterminationApproach: "http://uri.etsi.org/19602/WRPRCrovidersList/StatusDetn/EU",
+		SchemeTypeCommunityRules:    "http://uri.etsi.org/19602/WRPRCProvidersList/schemerules/EU",
+	},
+	// Annex H.
+	LoTETypePubEAAProviders: {
+		StatusDeterminationApproach: "http://uri.etsi.org/19602/PubEAAProvidersList/StatusDetn/EU",
+		SchemeTypeCommunityRules:    "http://uri.etsi.org/19602/PubEAAProvidersList/schemerules/EU",
+	},
+	// Annex I.
+	LoTETypeRegistrarsAndRegisters: {
+		StatusDeterminationApproach: "http://uri.etsi.org/19602/RegistrarsAndRegistersList/StatusDetn/EU",
+		SchemeTypeCommunityRules:    "http://uri.etsi.org/19602/RegistrarsAndRegistersList/schemerules/EU",
+	},
+}
+
+// AnnexSchemeRulesFor returns the Annex D–I values for an EU LoTE type, and
+// false when the type has no annex profile.
+func AnnexSchemeRulesFor(loteType string) (AnnexSchemeRules, bool) {
+	r, ok := annexSchemeRules[loteType]
+	return r, ok
+}

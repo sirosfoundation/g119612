@@ -1,11 +1,14 @@
 package pipeline
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +35,44 @@ type LoTESchemeMetadata struct {
 	// publish-lote, so schemes that share a territory need one here to
 	// avoid overwriting each other.
 	DistributionPoints []string `yaml:"distributionPoints,omitempty"`
+
+	// SchemeOperatorAddress is the scheme operator's postal and electronic
+	// address (clause 6.3.5), in the same shape as an entity address plus
+	// an optional language.
+	SchemeOperatorAddress *LoTESchemeOperatorAddress `yaml:"schemeOperatorAddress,omitempty"`
+
+	// SchemeInformationURI points to information about the scheme
+	// (clause 6.3.7).
+	SchemeInformationURI []MultiLangName `yaml:"schemeInformationURI,omitempty"`
+
+	// StatusDeterminationApproach is the status determination approach URI
+	// (clause 6.3.8). Defaults to the Annex D–I value for EU LoTE types.
+	StatusDeterminationApproach string `yaml:"statusDeterminationApproach,omitempty"`
+
+	// SchemeTypeCommunityRules points to the scheme type/community/rules
+	// (clause 6.3.9). Defaults to the Annex D–I value for EU LoTE types.
+	SchemeTypeCommunityRules []MultiLangName `yaml:"schemeTypeCommunityRules,omitempty"`
+
+	// PolicyOrLegalNotice is the scheme policy or legal notice
+	// (clause 6.3.11).
+	PolicyOrLegalNotice *LoTEPolicyOrLegalNotice `yaml:"policyOrLegalNotice,omitempty"`
+}
+
+// LoTESchemeOperatorAddress is an entity Address with the language the
+// address is written in. Both the JSON and the XML schema require a language
+// on the postal address; it defaults to "en" and also applies to the
+// electronic addresses.
+type LoTESchemeOperatorAddress struct {
+	Address  `yaml:",inline"`
+	Language string `yaml:"language,omitempty"`
+}
+
+// LoTEPolicyOrLegalNotice is either a list of multilingual policy URIs or a
+// list of multilingual legal notice texts (ETSI TS 119 602 clause 6.3.11
+// allows one or the other, not both).
+type LoTEPolicyOrLegalNotice struct {
+	Policies     []MultiLangName `yaml:"policies,omitempty"`
+	LegalNotices []MultiLangName `yaml:"legalNotices,omitempty"`
 }
 
 // LoTEEntityMetadata represents the YAML structure for a trusted entity.
@@ -86,8 +127,8 @@ func GenerateLoTE(pl *Pipeline, ctx *Context, args ...string) (*Context, error) 
 		return nil, fmt.Errorf("failed to read scheme.yaml in %s: %w", rootDir, err)
 	}
 	var scheme LoTESchemeMetadata
-	if err := yaml.Unmarshal(schemeData, &scheme); err != nil {
-		return nil, fmt.Errorf("failed to parse scheme.yaml: %w", err)
+	if err := decodeYAMLStrict(schemeData, &scheme); err != nil {
+		return nil, fmt.Errorf("failed to parse %s: %w", filepath.Join(rootDir, "scheme.yaml"), err)
 	}
 	if len(scheme.OperatorNames) == 0 {
 		return nil, fmt.Errorf("scheme.yaml must have at least one operatorName")
@@ -98,6 +139,20 @@ func GenerateLoTE(pl *Pipeline, ctx *Context, args ...string) (*Context, error) 
 	for _, dp := range scheme.DistributionPoints {
 		if err := validation.ValidateURL(dp, validation.TSLURLOptions()); err != nil {
 			return nil, fmt.Errorf("invalid distributionPoint %q in scheme.yaml: %w", dp, err)
+		}
+	}
+	policy, err := schemePolicyOrLegalNotice(scheme.PolicyOrLegalNotice)
+	if err != nil {
+		return nil, err
+	}
+	statusDetn := scheme.StatusDeterminationApproach
+	communityRules := multiLangToURIs(scheme.SchemeTypeCommunityRules)
+	if annex, ok := etsi119602.AnnexSchemeRulesFor(scheme.SchemeType); ok {
+		if statusDetn == "" {
+			statusDetn = annex.StatusDeterminationApproach
+		}
+		if len(communityRules) == 0 {
+			communityRules = []etsi119602.NonEmptyMultiLangURI{{Lang: "en", URIValue: annex.SchemeTypeCommunityRules}}
 		}
 	}
 
@@ -112,15 +167,20 @@ func GenerateLoTE(pl *Pipeline, ctx *Context, args ...string) (*Context, error) 
 	nextUpdate := now.Add(time.Duration(validityDays) * 24 * time.Hour)
 	lote := &etsi119602.ListOfTrustedEntities{
 		ListAndSchemeInformation: etsi119602.ListAndSchemeInformation{
-			LoTEVersionIdentifier: 1,
-			SchemeTerritory:       scheme.Territory,
-			SchemeOperatorName:    multiLangToNameSet(scheme.OperatorNames),
-			SchemeName:            multiLangToNameSet(scheme.SchemeName),
-			LoTEType:              scheme.SchemeType,
-			LoTESequenceNumber:    scheme.SequenceNumber,
-			ListIssueDateTime:     now.Format(time.RFC3339),
-			NextUpdate:            nextUpdate.Format(time.RFC3339),
-			DistributionPoints:    scheme.DistributionPoints,
+			LoTEVersionIdentifier:       1,
+			SchemeTerritory:             scheme.Territory,
+			SchemeOperatorName:          multiLangToNameSet(scheme.OperatorNames),
+			SchemeOperatorAddress:       addressToSchemeOperatorAddress(scheme.SchemeOperatorAddress),
+			SchemeName:                  multiLangToNameSet(scheme.SchemeName),
+			SchemeInformationURI:        multiLangToURIs(scheme.SchemeInformationURI),
+			StatusDeterminationApproach: statusDetn,
+			SchemeTypeCommunityRules:    communityRules,
+			PolicyOrLegalNotice:         policy,
+			LoTEType:                    scheme.SchemeType,
+			LoTESequenceNumber:          scheme.SequenceNumber,
+			ListIssueDateTime:           now.Format(time.RFC3339),
+			NextUpdate:                  nextUpdate.Format(time.RFC3339),
+			DistributionPoints:          scheme.DistributionPoints,
 		},
 	}
 
@@ -330,6 +390,72 @@ func addressToTEAddress(addr *Address) *etsi119602.TEAddress {
 			etsi119602.NonEmptyMultiLangURI{URIValue: e})
 	}
 	return teAddr
+}
+
+// defaultAddressLanguage is the language written for a scheme operator
+// address that sets none.
+const defaultAddressLanguage = "en"
+
+// addressToSchemeOperatorAddress converts the YAML scheme operator address to
+// an ETSI SchemeOperatorAddress.
+func addressToSchemeOperatorAddress(addr *LoTESchemeOperatorAddress) *etsi119602.SchemeOperatorAddress {
+	if addr == nil {
+		return nil
+	}
+	lang := addr.Language
+	if lang == "" {
+		lang = defaultAddressLanguage
+	}
+	a := &etsi119602.SchemeOperatorAddress{
+		SchemeOperatorPostalAddress: []etsi119602.PostalAddress{{
+			Lang:            lang,
+			StreetAddress:   addr.Postal.StreetAddress,
+			Locality:        addr.Postal.Locality,
+			StateOrProvince: addr.Postal.StateOrProvince,
+			PostalCode:      addr.Postal.PostalCode,
+			Country:         addr.Postal.CountryName,
+		}},
+	}
+	for _, e := range addr.Electronic {
+		a.SchemeOperatorElectronicAddress = append(a.SchemeOperatorElectronicAddress,
+			etsi119602.NonEmptyMultiLangURI{Lang: lang, URIValue: e})
+	}
+	return a
+}
+
+// schemePolicyOrLegalNotice converts the YAML policyOrLegalNotice block.
+// Clause 6.3.11 allows policy pointers or legal notice texts, not both.
+func schemePolicyOrLegalNotice(p *LoTEPolicyOrLegalNotice) ([]etsi119602.PolicyOrLegalNoticeItem, error) {
+	if p == nil {
+		return nil, nil
+	}
+	if len(p.Policies) > 0 && len(p.LegalNotices) > 0 {
+		return nil, fmt.Errorf("scheme.yaml policyOrLegalNotice must set either policies or legalNotices, not both")
+	}
+	var items []etsi119602.PolicyOrLegalNoticeItem
+	for _, n := range p.Policies {
+		items = append(items, etsi119602.PolicyOrLegalNoticeItem{
+			LoTEPolicy: &etsi119602.NonEmptyMultiLangURI{Lang: n.Language, URIValue: n.Value},
+		})
+	}
+	for _, n := range p.LegalNotices {
+		items = append(items, etsi119602.PolicyOrLegalNoticeItem{
+			LoTELegalNotice:     n.Value,
+			LoTELegalNoticeLang: n.Language,
+		})
+	}
+	return items, nil
+}
+
+// decodeYAMLStrict decodes data into v and refuses keys that v does not
+// declare. An empty document decodes to the zero value.
+func decodeYAMLStrict(data []byte, v any) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
 }
 
 // multiLangToURIs converts multi-language names to NonEmptyMultiLangURI slice.

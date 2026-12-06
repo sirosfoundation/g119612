@@ -135,8 +135,14 @@ func toXMLLoTE(l *ListOfTrustedEntities) *xmltypes.ListOfTrustedEntitiesType {
 	if len(si.SchemeName) > 0 {
 		schemeInfo.LoteSchemeName = nameSetToXMLNames(si.SchemeName)
 	}
+	if si.SchemeOperatorAddress != nil {
+		schemeInfo.SchemeOperatorAddress = schemeOperatorAddressToXML(si.SchemeOperatorAddress)
+	}
 	if len(si.SchemeInformationURI) > 0 {
 		schemeInfo.LoteSchemeInformationURI = multiLangURIsToXMLURIList(si.SchemeInformationURI)
+	}
+	if len(si.SchemeTypeCommunityRules) > 0 {
+		schemeInfo.LoteSchemeTypeCommunityRules = multiLangURIsToXMLURIList(si.SchemeTypeCommunityRules)
 	}
 	if len(si.PolicyOrLegalNotice) > 0 {
 		schemeInfo.LotePolicyOrLegalNotice = policyToXML(si.PolicyOrLegalNotice)
@@ -201,8 +207,14 @@ func fromXMLLoTE(x *xmltypes.ListOfTrustedEntitiesType) (*ListOfTrustedEntities,
 		if si.LoteSchemeName != nil {
 			l.ListAndSchemeInformation.SchemeName = xmlNamesToNameSet(si.LoteSchemeName)
 		}
+		if si.SchemeOperatorAddress != nil {
+			l.ListAndSchemeInformation.SchemeOperatorAddress = xmlToSchemeOperatorAddress(si.SchemeOperatorAddress)
+		}
 		if si.LoteSchemeInformationURI != nil {
 			l.ListAndSchemeInformation.SchemeInformationURI = xmlURIListToMultiLangURIs(si.LoteSchemeInformationURI)
+		}
+		if si.LoteSchemeTypeCommunityRules != nil {
+			l.ListAndSchemeInformation.SchemeTypeCommunityRules = xmlURIListToMultiLangURIs(si.LoteSchemeTypeCommunityRules)
 		}
 		if si.LotePolicyOrLegalNotice != nil {
 			l.ListAndSchemeInformation.PolicyOrLegalNotice = xmlToPolicy(si.LotePolicyOrLegalNotice)
@@ -315,9 +327,12 @@ func policyToXML(items []PolicyOrLegalNoticeItem) *xmltypes.PolicyOrLegalnoticeT
 			})
 		} else if item.LoTELegalNotice != "" {
 			value := xmltypes.NonEmptyString(item.LoTELegalNotice)
-			x.LoTELegalNotice = append(x.LoTELegalNotice, &xmltypes.MultiLangStringType{
-				NonEmptyString: &value,
-			})
+			notice := &xmltypes.MultiLangStringType{NonEmptyString: &value}
+			if item.LoTELegalNoticeLang != "" {
+				lang := xmltypes.Lang(item.LoTELegalNoticeLang)
+				notice.XmlLangAttr = &lang
+			}
+			x.LoTELegalNotice = append(x.LoTELegalNotice, notice)
 		}
 	}
 	return x
@@ -336,13 +351,95 @@ func xmlToPolicy(x *xmltypes.PolicyOrLegalnoticeType) []PolicyOrLegalNoticeItem 
 		items = append(items, PolicyOrLegalNoticeItem{LoTEPolicy: &mu})
 	}
 	for _, n := range x.LoTELegalNotice {
-		val := ""
+		item := PolicyOrLegalNoticeItem{}
 		if n.NonEmptyString != nil {
-			val = string(*n.NonEmptyString)
+			item.LoTELegalNotice = string(*n.NonEmptyString)
 		}
-		items = append(items, PolicyOrLegalNoticeItem{LoTELegalNotice: val})
+		if n.XmlLangAttr != nil {
+			item.LoTELegalNoticeLang = string(*n.XmlLangAttr)
+		}
+		items = append(items, item)
 	}
 	return items
+}
+
+// --- Address conversion ---
+
+func schemeOperatorAddressToXML(a *SchemeOperatorAddress) *xmltypes.AddressType {
+	x := &xmltypes.AddressType{}
+	if len(a.SchemeOperatorPostalAddress) > 0 {
+		pal := &xmltypes.PostalAddressListType{}
+		for _, p := range a.SchemeOperatorPostalAddress {
+			lang := xmltypes.Lang(p.Lang)
+			xp := &xmltypes.PostalAddressType{
+				XmlLangAttr:   &lang,
+				StreetAddress: p.StreetAddress,
+				Locality:      p.Locality,
+				CountryName:   p.Country,
+			}
+			if p.StateOrProvince != "" {
+				sp := p.StateOrProvince
+				xp.StateOrProvince = &sp
+			}
+			if p.PostalCode != "" {
+				pc := p.PostalCode
+				xp.PostalCode = &pc
+			}
+			pal.LotePostalAddress = append(pal.LotePostalAddress, xp)
+		}
+		x.LotePostalAddresses = pal
+	}
+	if len(a.SchemeOperatorElectronicAddress) > 0 {
+		ea := &xmltypes.ElectronicAddressType{}
+		for _, u := range a.SchemeOperatorElectronicAddress {
+			lang := xmltypes.Lang(u.Lang)
+			ea.URI = append(ea.URI, &xmltypes.NonEmptyMultiLangURIType{
+				XmlLangAttr: &lang,
+				Value:       u.URIValue,
+			})
+		}
+		x.LoteElectronicAddress = ea
+	}
+	return x
+}
+
+func xmlToSchemeOperatorAddress(x *xmltypes.AddressType) *SchemeOperatorAddress {
+	a := &SchemeOperatorAddress{}
+	if x.LotePostalAddresses != nil {
+		for _, xp := range x.LotePostalAddresses.LotePostalAddress {
+			if xp == nil {
+				continue
+			}
+			p := PostalAddress{
+				StreetAddress: xp.StreetAddress,
+				Locality:      xp.Locality,
+				Country:       xp.CountryName,
+			}
+			if xp.XmlLangAttr != nil {
+				p.Lang = string(*xp.XmlLangAttr)
+			}
+			if xp.StateOrProvince != nil {
+				p.StateOrProvince = *xp.StateOrProvince
+			}
+			if xp.PostalCode != nil {
+				p.PostalCode = *xp.PostalCode
+			}
+			a.SchemeOperatorPostalAddress = append(a.SchemeOperatorPostalAddress, p)
+		}
+	}
+	if x.LoteElectronicAddress != nil {
+		for _, u := range x.LoteElectronicAddress.URI {
+			if u == nil {
+				continue
+			}
+			mu := NonEmptyMultiLangURI{URIValue: u.Value}
+			if u.XmlLangAttr != nil {
+				mu.Lang = string(*u.XmlLangAttr)
+			}
+			a.SchemeOperatorElectronicAddress = append(a.SchemeOperatorElectronicAddress, mu)
+		}
+	}
+	return a
 }
 
 // --- Pointer conversion ---
