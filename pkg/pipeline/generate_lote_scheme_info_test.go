@@ -41,6 +41,14 @@ func generateLoTEFromScheme(t *testing.T, schemeYAML string) (*etsi119602.ListOf
 	return lote, doc.LoTE.ListAndSchemeInformation, string(xmlData)
 }
 
+// assertOnlyXMLLangAttributes fails if the document has a language attribute
+// outside the XML namespace.
+func assertOnlyXMLLangAttributes(t *testing.T, xmlDoc string) {
+	t.Helper()
+	assert.Contains(t, xmlDoc, ` xml:lang="`)
+	assert.NotContains(t, xmlDoc, ` lang="`)
+}
+
 const schemeInfoBaseYAML = `operatorNames:
   - language: en
     value: "Test Operator"
@@ -115,6 +123,12 @@ distributionPoints:
 	} {
 		assert.Contains(t, xmlDoc, elem)
 	}
+	// Languages are xml:lang attributes, as the XSD requires.
+	assert.Contains(t, xmlDoc, `<PostalAddress xml:lang="sv">`)
+	assert.Contains(t, xmlDoc, `<URI xml:lang="sv">mailto:operator@example.com</URI>`)
+	assert.Contains(t, xmlDoc, `<URI xml:lang="en">https://operator.example.com/rules</URI>`)
+	assert.Contains(t, xmlDoc, `<LoTEPolicy xml:lang="en">https://operator.example.com/policy</LoTEPolicy>`)
+	assertOnlyXMLLangAttributes(t, xmlDoc)
 	// ... and reads back to the same values.
 	parsed, err := etsi119602.ParseLoTEXML([]byte(xmlDoc))
 	require.NoError(t, err)
@@ -173,6 +187,9 @@ policyOrLegalNotice:
 		map[string]any{"LoTELegalNotice": "This list is operated under the test scheme."},
 		map[string]any{"LoTELegalNotice": "Listan drivs enligt testschemat."},
 	}, si["PolicyOrLegalNotice"])
+
+	assert.Contains(t, xmlDoc, `<LoTELegalNotice xml:lang="sv">Listan drivs enligt testschemat.</LoTELegalNotice>`)
+	assertOnlyXMLLangAttributes(t, xmlDoc)
 
 	parsed, err := etsi119602.ParseLoTEXML([]byte(xmlDoc))
 	require.NoError(t, err)

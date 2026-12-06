@@ -9,13 +9,13 @@ type InternationalNamesType struct {
 
 // MultiLangNormStringType ...
 type MultiLangNormStringType struct {
-	XmlLangAttr               *Lang `xml:"lang,attr"`
+	XmlLangAttr               *Lang `xml:"http://www.w3.org/XML/1998/namespace lang,attr"`
 	*NonEmptyNormalizedString `xml:",chardata"`
 }
 
 // MultiLangStringType ...
 type MultiLangStringType struct {
-	XmlLangAttr     *Lang `xml:"lang,attr"`
+	XmlLangAttr     *Lang `xml:"http://www.w3.org/XML/1998/namespace lang,attr"`
 	*NonEmptyString `xml:",chardata"`
 }
 
@@ -44,7 +44,7 @@ type PostalAddress *PostalAddressType
 
 // PostalAddressType ...
 type PostalAddressType struct {
-	XmlLangAttr     *Lang   `xml:"lang,attr"`
+	XmlLangAttr     *Lang   `xml:"http://www.w3.org/XML/1998/namespace lang,attr"`
 	StreetAddress   string  `xml:"StreetAddress"`
 	Locality        string  `xml:"Locality"`
 	StateOrProvince *string `xml:"StateOrProvince"`
@@ -90,7 +90,7 @@ type AttributedNonEmptyURIType struct {
 
 // NonEmptyMultiLangURIType ...
 type NonEmptyMultiLangURIType struct {
-	XmlLangAttr *Lang  `xml:"lang,attr"`
+	XmlLangAttr *Lang  `xml:"http://www.w3.org/XML/1998/namespace lang,attr"`
 	Value       string `xml:",chardata"`
 }
 

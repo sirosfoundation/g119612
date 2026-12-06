@@ -57,7 +57,8 @@ gen-tsl: ## generate TS 119 612 (TSL) types from xsd
 .PHONY: gen-lote
 gen-lote: ## generate TS 119 602 (LoTE) XML types from xsd
 	xgen -i xsd_lote -o pkg/etsi119602/xmltypes -l Go -p xmltypes
-	sed -i 's/xml:lang/lang/g' pkg/etsi119602/xmltypes/*.xsd.go
+	# xml:lang is in the XML namespace; a bare "lang,attr" tag marshals as an unqualified lang attribute.
+	sed -i 's|xml:"xml:lang,attr"|xml:"http://www.w3.org/XML/1998/namespace lang,attr"|g' pkg/etsi119602/xmltypes/*.xsd.go
 	sed -i 's/lote://g' pkg/etsi119602/xmltypes/*.xsd.go
 	sed -i 's/tie://g' pkg/etsi119602/xmltypes/*.xsd.go
 	sed -i 's/*NonEmptyNormalizedString/*NonEmptyNormalizedString `xml:",chardata"`/g' pkg/etsi119602/xmltypes/*.xsd.go
