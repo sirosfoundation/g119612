@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# test.sh <tsl-tool>
+#
+# Sign a LoTE, a TSL and a LoTL with sign-list.sh and a P-384 key on SoftHSM2,
+# verify every signature against the signer certificate, and check the cases
+# sign-list.sh must refuse. Needs softhsm2, opensc (pkcs11-tool), xmlsec1,
+# openssl, jq and python3 with cryptography.
+set -euo pipefail
+
+TOOL="$(realpath "${1:?usage: test.sh <tsl-tool>}")"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+T="$(mktemp -d)"
+trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/tok"
+ln -s "$TOOL" "$T/bin/tsl-tool"
+export PATH="$T/bin:$PATH"
+
+MODULE="${SOFTHSM2_MODULE:-$(find /usr/lib/softhsm /usr/lib/x86_64-linux-gnu/softhsm -name libsofthsm2.so 2>/dev/null | head -1)}"
+printf 'directories.tokendir = %s/tok\nobjectstore.backend = file\n' "$T" > "$T/softhsm2.conf"
+export SOFTHSM2_CONF="$T/softhsm2.conf"
+softhsm2-util --init-token --free --label lists --pin 1234 --so-pin 5678 >/dev/null
+pkcs11-tool --module "$MODULE" --token-label lists --login --pin 1234 \
+  --keypairgen --key-type EC:secp384r1 --label list-key --id 0a >/dev/null 2>&1
+
+export PKCS11_URI="pkcs11:module=$MODULE;pin=1234;token=lists" PKCS11_KEY_LABEL=list-key PKCS11_KEY_ID=0a PKCS11_PIN=1234
+tsl-tool -selfsign-cert -pkcs11-uri "$PKCS11_URI" -key-label list-key -key-id 0a \
+  -subject "Test list signer" -days 30 -output "$T/signer.pem" >/dev/null 2>&1
+export PKCS11_CERT="file:$T/signer.pem"
+"$HERE/check-signer.sh" "$T/signer.pem" 0a "$MODULE" lists list-key
+
+pass=0
+ok() { echo "ok: $*"; pass=$((pass + 1)); }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Fixtures: a CA certificate the LoTE names, and one it must not.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -keyout /dev/null \
+  -subj /CN=anchor -days 2 -out "$T/anchor.pem" 2>/dev/null
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -keyout /dev/null \
+  -subj /CN=other -days 2 -out "$T/other.pem" 2>/dev/null
+
+L="$T/lists"
+mkdir -p "$L/providers-list/entities/ca" "$L/tsl-list/providers/p" "$L/lotl-list"
+cat > "$L/providers-list/scheme.yaml" <<'EOF'
+operatorNames: [{language: en, value: Test operator}]
+schemeName: [{language: en, value: Test WRPAC providers}]
+schemeType: http://uri.etsi.org/19602/LoTEType/EUWRPACProvidersList
+territory: SE
+sequenceNumber: 3
+distributionPoints: ["https://lists.example/providers.xml"]
+EOF
+cat > "$L/providers-list/entities/ca/entity.yaml" <<'EOF'
+names: [{language: en, value: Test CA}]
+address:
+  postal: {streetAddress: Test street 1, locality: Stockholm, countryName: SE}
+  electronic: ["mailto:test@example.org"]
+informationURI: [{language: en, value: "https://lists.example/"}]
+services:
+  - serviceNames: [{language: en, value: Access certificate issuance}]
+    serviceType: http://uri.etsi.org/19602/SvcType/WRPAC/Issuance
+EOF
+cp "$T/anchor.pem" "$L/providers-list/entities/ca/cert.pem"
+cat > "$L/tsl-list/scheme.yaml" <<'EOF'
+operatorNames: [{language: en, value: Test operator}]
+type: http://uri.etsi.org/TrstSvc/TrustedList/TSLType/EUgeneric
+territory: EU
+sequenceNumber: 7
+distributionPoints: ["https://lists.example/tsl.xml"]
+EOF
+printf 'names: [{language: en, value: Test provider}]\n' > "$L/tsl-list/providers/p/provider.yaml"
+cat > "$L/lotl-list/lotl.yaml" <<'EOF'
+operatorNames: [{language: en, value: Test operator}]
+schemeName: [{language: en, value: Test LoTL}]
+schemeType: http://uri.etsi.org/19602/LoTLType/EUListOfTrustedLists
+territory: test
+sequenceNumber: 2
+pointers:
+  - location: https://lists.example/providers.json
+    schemeTerritory: SE
+    schemeType: http://uri.etsi.org/19602/LoTEType/EUWRPACProvidersList
+EOF
+
+verify_jws() { # <jws> <cert> <hash>
+  python3 -I - "$@" <<'EOF'
+import base64, sys
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+token, cert, hname = open(sys.argv[1]).read().strip(), sys.argv[2], sys.argv[3]
+h, p, s = token.split(".")
+d = lambda x: base64.urlsafe_b64decode(x + "=" * (-len(x) % 4))
+sig = d(s); n = len(sig) // 2
+x509.load_pem_x509_certificate(open(cert, "rb").read()).public_key().verify(
+    utils.encode_dss_signature(int.from_bytes(sig[:n], "big"), int.from_bytes(sig[n:], "big")),
+    f"{h}.{p}".encode(), ec.ECDSA(getattr(hashes, hname)()))
+EOF
+}
+verify_xml() { # <xml> <id-attr>
+  xmlsec1 --verify --enabled-key-data x509 --trusted-pem "$T/signer.pem" \
+    --id-attr:Id "$2" --id-attr:Id SignedProperties "$1" >/dev/null 2>&1
+}
+seq_of() { jq -r '.LoTE.ListAndSchemeInformation.LoTESequenceNumber' "$1"; }
+
+printf '{"http://uri.etsi.org/19602/LoTEType/EUWRPACProvidersList":"%s"}' "$T/anchor.pem" > "$T/anchors.json"
+
+# LoTE, with anchors.
+o="$T/out-lote"; mkdir "$o"
+ANCHORS="$T/anchors.json" "$HERE/sign-list.sh" "$L/providers-list" "$o" >"$T/lote.log" 2>&1 || { cat "$T/lote.log"; fail "LoTE did not sign"; }
+[ "$(seq_of "$o/providers.json")" = 3 ] || fail "LoTE sequence $(seq_of "$o/providers.json"), want 3"
+verify_jws "$o/providers.json.jws" "$T/signer.pem" SHA384 || fail "LoTE JWS does not verify"
+grep -q 'xmldsig-more#ecdsa-sha384' "$o/providers.xml" || fail "LoTE XML is not ecdsa-sha384"
+verify_xml "$o/providers.xml" ListOfTrustedEntities || fail "LoTE XML does not verify"
+ok "LoTE signed (ES384, ecdsa-sha384), sequence kept, anchors pass"
+
+# TSL: the XML is the TSL's, the converted LoTE has the same sequence number.
+o="$T/out-tsl"; mkdir "$o"
+"$HERE/sign-list.sh" "$L/tsl-list" "$o" >/dev/null 2>&1 || fail "TSL did not sign"
+grep -q '<TSLSequenceNumber>7</TSLSequenceNumber>' "$o/tsl.xml" || fail "TSL XML lacks sequence number 7"
+verify_xml "$o/tsl.xml" TrustServiceStatusList || fail "TSL XML does not verify"
+[ "$(seq_of "$o/tsl.json")" = 7 ] || fail "converted LoTE sequence $(seq_of "$o/tsl.json"), want 7"
+verify_jws "$o/tsl.json.jws" "$T/signer.pem" SHA384 || fail "TSL's LoTE JWS does not verify"
+ok "TSL signed, its XML kept, sequence 7 in TSL and LoTE"
+
+# LoTL.
+o="$T/out-lotl"; mkdir "$o"
+"$HERE/sign-list.sh" "$L/lotl-list" "$o" >/dev/null 2>&1 || fail "LoTL did not sign"
+lotl=("$o"/*.json)
+[ "$(seq_of "${lotl[0]}")" = 2 ] || fail "LoTL sequence $(seq_of "${lotl[0]}"), want 2"
+verify_jws "${lotl[0]}.jws" "$T/signer.pem" SHA384 || fail "LoTL JWS does not verify"
+ok "LoTL signed"
+
+# Refused: a list naming another certificate, and a list type not in the anchors.
+cp "$T/other.pem" "$L/providers-list/entities/ca/cert.pem"
+o="$T/out-wrong"; mkdir "$o"
+if ANCHORS="$T/anchors.json" "$HERE/sign-list.sh" "$L/providers-list" "$o" >/dev/null 2>&1; then fail "a list naming another certificate signed"; fi
+[ -z "$(ls -A "$o")" ] || fail "a refused list left output"
+ok "a list naming another certificate is refused before signing"
+o="$T/out-type"; mkdir "$o"
+if ANCHORS="$T/anchors.json" "$HERE/sign-list.sh" "$L/tsl-list" "$o" >/dev/null 2>&1; then fail "a list type outside the anchors signed"; fi
+ok "a list type outside the anchors is refused"
+
+# Refused: a published base URL that is not https.
+o="$T/out-url"; mkdir "$o"
+if "$HERE/sign-list.sh" "$L/lotl-list" "$o" "http://lists.example/" >/dev/null 2>&1; then fail "an http base URL was accepted"; fi
+ok "a non-https published URL is refused"
+
+# The signer check refuses a certificate of another key.
+if "$HERE/check-signer.sh" "$T/anchor.pem" 0a "$MODULE" lists list-key >/dev/null 2>&1; then fail "check-signer accepted another key's certificate"; fi
+ok "check-signer refuses another key's certificate"
+
+echo "$pass checks passed"

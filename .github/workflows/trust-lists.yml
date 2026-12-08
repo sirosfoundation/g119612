@@ -1,0 +1,161 @@
+# Sign a repository's trust lists with tsl-tool on its own signer host, and
+# hand them over as an artifact for the caller to publish.
+#
+# Each list is a directory under <lists-dir> holding scheme.yaml (a LoTE, or
+# a TSL with providers/) or lotl.yaml (a LoTL). The pipeline for each kind is
+# fixed in scripts/trust-lists/sign-list.sh: a list directory cannot add
+# steps or sources. The job runs on the caller's signer runner, in the
+# caller's environment, and holds only the PKCS#11 PIN: publishing (Pages, a
+# state repository) is the caller's next job, on another runner, so the
+# signer host never holds a publishing credential.
+#
+# Callers pass `secrets: inherit`; the job reads PKCS11_PIN from its
+# environment. With a YubiHSM the PIN is the 4 hex digits of the auth key ID
+# followed by its password, and that auth key should reach only the list key's
+# domain (sign-ecdsa, get-log-entries).
+#
+# The artifact holds every list's output and signer.pem, the certificate the
+# lists verify against.
+name: trust-lists
+
+on:
+  workflow_call:
+    inputs:
+      runner-labels: { required: true, type: string, description: 'JSON array of labels of the signer runner' }
+      environment: { type: string, default: trust-lists }
+      concurrency-group: { type: string, default: '', description: 'Shared with any other job that uses the same HSM; default trust-lists-<repository>' }
+      lists-dir: { type: string, default: lists }
+      signer-cert: { type: string, default: '', description: 'Signer certificate (PEM) in the repository; default <lists-dir>/signer.pem' }
+      published-url: { type: string, default: '', description: 'https:// base URL the lists are served at, ending in /; sequence numbers continue from there' }
+      anchors: { type: string, default: '', description: 'JSON object mapping LoTEType to the https:// URL of the one certificate such a list may name' }
+      pkcs11-module: { type: string, default: /usr/lib/x86_64-linux-gnu/pkcs11/yubihsm_pkcs11.so }
+      pkcs11-config: { type: string, default: '', description: 'PKCS#11 module configuration file' }
+      pkcs11-config-env: { type: string, default: YUBIHSM_PKCS11_CONF, description: 'YUBIHSM_PKCS11_CONF or SOFTHSM2_CONF' }
+      token-label: { type: string, default: YubiHSM }
+      key-label: { required: true, type: string }
+      key-id: { required: true, type: string, description: 'Hex object ID of the signing key' }
+      tsl-tool-version: { required: true, type: string }
+      tsl-tool-sha256-amd64: { required: true, type: string }
+      scripts-ref: { type: string, default: '', description: 'g119612 ref for scripts/trust-lists; default tsl-tool-version' }
+      artifact-name: { type: string, default: trust-lists }
+    outputs:
+      artifact-name:
+        value: ${{ inputs.artifact-name }}
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: ${{ inputs.concurrency-group != '' && inputs.concurrency-group || format('trust-lists-{0}', github.repository) }}
+      cancel-in-progress: false
+    env:
+      LISTS_DIR: ${{ inputs.lists-dir }}
+      LISTS: registry/${{ inputs.lists-dir }}
+      ENVIRONMENT: ${{ inputs.environment }}
+      SIGNER_CERT: ${{ inputs.signer-cert }}
+      PUBLISHED_URL: ${{ inputs.published-url }}
+      ANCHOR_URLS: ${{ inputs.anchors }}
+      PKCS11_MODULE: ${{ inputs.pkcs11-module }}
+      PKCS11_CONFIG: ${{ inputs.pkcs11-config }}
+      PKCS11_CONFIG_ENV: ${{ inputs.pkcs11-config-env }}
+      TOKEN_LABEL: ${{ inputs.token-label }}
+      KEY_LABEL: ${{ inputs.key-label }}
+      KEY_ID: ${{ inputs.key-id }}
+      SCRIPTS: ${{ github.workspace }}/.g119612/scripts/trust-lists
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: registry
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: sirosfoundation/g119612
+          ref: ${{ inputs.scripts-ref != '' && inputs.scripts-ref || inputs.tsl-tool-version }}
+          path: .g119612
+          sparse-checkout: scripts/trust-lists
+          persist-credentials: false
+      - name: Install tsl-tool
+        env:
+          VERSION: ${{ inputs.tsl-tool-version }}
+          SHA256: ${{ inputs.tsl-tool-sha256-amd64 }}
+        run: '"$SCRIPTS/install-tsl-tool.sh" "$VERSION" "$SHA256" "$RUNNER_TEMP/bin"'
+      - name: Check the inputs
+        run: |
+          set -euo pipefail
+          [ -d "$LISTS" ] || { echo "::error::$LISTS does not exist"; exit 1; }
+          # A symlink in a list could make tsl-tool read any file on the signer host.
+          if [ -n "$(find "$LISTS" -type l -print -quit)" ]; then
+            echo "::error::$LISTS holds symbolic links:"; find "$LISTS" -type l; exit 1
+          fi
+          case "$PKCS11_CONFIG_ENV" in YUBIHSM_PKCS11_CONF|SOFTHSM2_CONF) ;;
+            *) echo "::error::pkcs11-config-env must be YUBIHSM_PKCS11_CONF or SOFTHSM2_CONF"; exit 1 ;;
+          esac
+          [[ $KEY_ID =~ ^[0-9a-fA-F]{1,4}$ ]] || { echo "::error::key-id must be hex"; exit 1; }
+          signer="registry/${SIGNER_CERT:-$LISTS_DIR/signer.pem}"
+          if [ ! -f "$signer" ] || [ -L "$signer" ]; then echo "::error::$signer is missing"; exit 1; fi
+          echo "SIGNER=$PWD/$signer" >> "$GITHUB_ENV"
+          # The anchors are fetched once, here, over HTTPS.
+          if [ -n "$ANCHOR_URLS" ]; then
+            dir="$RUNNER_TEMP/anchors"; mkdir -p "$dir"
+            jq -e 'type == "object" and length > 0 and all(.[]; type == "string" and startswith("https://"))' <<<"$ANCHOR_URLS" >/dev/null \
+              || { echo "::error::anchors must map LoTE types to https:// URLs"; exit 1; }
+            i=0; echo '{}' > "$dir/anchors.json"
+            while IFS=$'\t' read -r type url; do
+              i=$((i + 1))
+              curl -fsS --proto '=https' --proto-redir '=https' --retry 3 -o "$dir/$i.pem" "$url"
+              openssl x509 -in "$dir/$i.pem" -noout || { echo "::error::$url is not a PEM certificate"; exit 1; }
+              jq --arg t "$type" --arg p "$dir/$i.pem" '.[$t] = $p' "$dir/anchors.json" > "$dir/a.tmp" && mv "$dir/a.tmp" "$dir/anchors.json"
+            done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<<"$ANCHOR_URLS")
+            echo "ANCHORS=$dir/anchors.json" >> "$GITHUB_ENV"
+          fi
+      - name: Sign the lists
+        env:
+          PKCS11_PIN: ${{ secrets.PKCS11_PIN }}
+        run: |
+          set -euo pipefail
+          [ -n "$PKCS11_PIN" ] || { echo "::error::PKCS11_PIN is not set in environment $ENVIRONMENT"; exit 1; }
+          # tsl-tool reads the PIN from a pkcs11: URI without percent-decoding,
+          # so ";", "#", "?" and "%" would cut it short.
+          case "$PKCS11_PIN" in *[\;\#\?%]*|*[[:cntrl:]]*)
+            echo "::error::PKCS11_PIN holds a character a PKCS#11 URI cannot carry here (; # ? % or a control character)"; exit 1 ;;
+          esac
+          [ -z "$PKCS11_CONFIG" ] || export "$PKCS11_CONFIG_ENV=$PKCS11_CONFIG"
+          "$SCRIPTS/hsm-audit-drain.sh" check
+          "$SCRIPTS/check-signer.sh" "$SIGNER" "$KEY_ID" "$PKCS11_MODULE" "$TOKEN_LABEL" "$KEY_LABEL"
+          export PKCS11_URI="pkcs11:module=$PKCS11_MODULE;pin=$PKCS11_PIN;token=$TOKEN_LABEL"
+          export PKCS11_KEY_LABEL="$KEY_LABEL" PKCS11_CERT="file:$SIGNER" PKCS11_KEY_ID="$KEY_ID"
+          # Sign into a fresh directory: a list that is removed or renamed stops
+          # being published, and two lists may not write the same file.
+          STAGE="$RUNNER_TEMP/signed"; rm -rf "$STAGE"; mkdir -p "$STAGE"
+          n=0
+          for dir in "$LISTS"/*/; do
+            [ -f "$dir/scheme.yaml" ] || [ -f "$dir/lotl.yaml" ] || continue
+            name="$(basename "$dir")"
+            echo "::group::$name"
+            "$SCRIPTS/hsm-audit-drain.sh" "list-$name"
+            out="$RUNNER_TEMP/out/$name"; rm -rf "$out"; mkdir -p "$out"
+            "$SCRIPTS/sign-list.sh" "$PWD/$dir" "$out" "$PUBLISHED_URL"
+            for f in "$out"/*; do
+              [ -e "$f" ] || { echo "::error::$name published nothing"; exit 1; }
+              base="$(basename "$f")"
+              [ ! -e "$STAGE/$base" ] || { echo "::error::$name and an earlier list both publish $base"; exit 1; }
+              mv "$f" "$STAGE/$base"
+            done
+            n=$((n + 1))
+            echo "::endgroup::"
+          done
+          [ "$n" -gt 0 ] || { echo "::error::no lists in $LISTS"; exit 1; }
+          [ ! -e "$STAGE/signer.pem" ] || { echo "::error::a list publishes signer.pem"; exit 1; }
+          cp "$SIGNER" "$STAGE/signer.pem"
+          "$SCRIPTS/hsm-audit-drain.sh" end
+          echo "Signed $n lists."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/signed
+          if-no-files-found: error
+          retention-days: 7
