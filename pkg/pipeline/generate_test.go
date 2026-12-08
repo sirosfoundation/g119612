@@ -218,7 +218,8 @@ sequenceNumber: 1
 	// Verify scheme information
 	assert.NotNil(t, tsl.StatusList.TslSchemeInformation)
 	assert.Equal(t, "http://uri.etsi.org/TrstSvc/TrustedList/TSLType/EUgeneric", tsl.StatusList.TslSchemeInformation.TslTSLType)
-	assert.Equal(t, 1, tsl.StatusList.TslSchemeInformation.TSLVersionIdentifier)
+	assert.Equal(t, 5, tsl.StatusList.TslSchemeInformation.TSLVersionIdentifier)
+	assert.Equal(t, 1, tsl.StatusList.TslSchemeInformation.TSLSequenceNumber)
 }
 
 // TestGenerateTSL_TradeNameAndInfoURI tests that tradeName and informationURI from provider.yaml
@@ -309,6 +310,15 @@ id: "MY-CUSTOM-TSL"
 	tsl, ok := ctx.TSLs.Peek()
 	assert.True(t, ok)
 	assert.Equal(t, "MY-CUSTOM-TSL", tsl.StatusList.IdAttr, "Custom id from scheme.yaml should be used")
+	assert.Equal(t, 42, tsl.StatusList.TslSchemeInformation.TSLSequenceNumber, "sequenceNumber is the TSL sequence number")
+	assert.Equal(t, 5, tsl.StatusList.TslSchemeInformation.TSLVersionIdentifier, "the version identifier stays 5")
+
+	// The LoTE converted from the TSL carries the same sequence number.
+	ctx, err = ConvertTSLToLoTE(nil, ctx)
+	assert.NoError(t, err)
+	lote, ok := ctx.LoTEs.Peek()
+	assert.True(t, ok)
+	assert.Equal(t, 42, lote.ListAndSchemeInformation.LoTESequenceNumber)
 }
 
 // TestPublishTSL_XMLNamespacesAndAttributes verifies the generated XML has correct namespaces and attributes
