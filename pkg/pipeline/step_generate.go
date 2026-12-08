@@ -444,7 +444,10 @@ func GenerateTSL(pl *Pipeline, ctx *Context, args ...string) (*Context, error) {
 	}
 
 	schemeInfo := &etsi119612.TSLSchemeInformationType{
-		TSLVersionIdentifier: int(schemeMetadata.SequenceNumber),
+		// ETSI TS 119 612 V2.x, clause 5.3.1: the version identifier is 5; the
+		// sequence number counts the issues of the list.
+		TSLVersionIdentifier: 5,
+		TSLSequenceNumber:    int(schemeMetadata.SequenceNumber),
 		TslTSLType:           schemeMetadata.Type,
 		TslSchemeTerritory:   schemeMetadata.Territory,
 		ListIssueDateTime:    time.Now().UTC().Format(time.RFC3339),
