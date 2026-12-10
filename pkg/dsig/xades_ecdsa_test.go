@@ -8,9 +8,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/base64"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/beevik/etree"
 )
 
 func TestEnsureP1363Signature_ECDSA_P256(t *testing.T) {
@@ -91,8 +95,13 @@ func TestP1363ToDER_Roundtrip(t *testing.T) {
 
 func generateECDSACert(t *testing.T) (*ecdsa.PrivateKey, *x509.Certificate) {
 	t.Helper()
+	return generateECDSACertOn(t, elliptic.P256())
+}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+func generateECDSACertOn(t *testing.T, curve elliptic.Curve) (*ecdsa.PrivateKey, *x509.Certificate) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
@@ -135,5 +144,53 @@ func TestSignXMLWithXAdES_ECDSA(t *testing.T) {
 	certs := []*x509.Certificate{cert}
 	if _, err := VerifyXMLSignature(signed, certs); err != nil {
 		t.Fatalf("VerifyXMLSignature failed: %v", err)
+	}
+}
+
+// TestSignXMLWithXAdES_ECDSA_HashFollowsCurve signs with a key on each curve
+// and checks that the SignatureMethod names the hash of that curve size and
+// that the signature verifies.
+func TestSignXMLWithXAdES_ECDSA_HashFollowsCurve(t *testing.T) {
+	for _, tc := range []struct {
+		curve  elliptic.Curve
+		alg    string
+		sigLen int
+	}{
+		{elliptic.P256(), "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256", 64},
+		{elliptic.P384(), "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384", 96},
+		{elliptic.P521(), "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512", 132},
+	} {
+		t.Run(tc.curve.Params().Name, func(t *testing.T) {
+			key, cert := generateECDSACertOn(t, tc.curve)
+			signed, err := SignXMLWithXAdES([]byte(`<Root xmlns="urn:test"><Value>hello</Value></Root>`), key, cert)
+			if err != nil {
+				t.Fatalf("SignXMLWithXAdES: %v", err)
+			}
+			doc := etree.NewDocument()
+			if err := doc.ReadFromBytes(signed); err != nil {
+				t.Fatalf("parse signed XML: %v", err)
+			}
+			method := doc.FindElement("//SignatureMethod")
+			if method == nil {
+				t.Fatal("no SignatureMethod")
+			}
+			if got := method.SelectAttrValue("Algorithm", ""); got != tc.alg {
+				t.Errorf("SignatureMethod = %s, want %s", got, tc.alg)
+			}
+			value := doc.FindElement("//SignatureValue")
+			if value == nil {
+				t.Fatal("no SignatureValue")
+			}
+			raw, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(value.Text()), ""))
+			if err != nil {
+				t.Fatalf("decode SignatureValue: %v", err)
+			}
+			if len(raw) != tc.sigLen {
+				t.Errorf("SignatureValue is %d bytes, want %d (r||s)", len(raw), tc.sigLen)
+			}
+			if _, err := VerifyXMLSignature(signed, []*x509.Certificate{cert}); err != nil {
+				t.Fatalf("VerifyXMLSignature: %v", err)
+			}
+		})
 	}
 }

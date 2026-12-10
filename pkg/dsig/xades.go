@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	_ "crypto/sha512" // SHA-384 and SHA-512 for P-384 and P-521 keys
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
@@ -30,6 +31,8 @@ const (
 	envelopedSigAlg      = "http://www.w3.org/2000/09/xmldsig#enveloped-signature"
 	rsaSHA256SigAlg      = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 	ecdsaSHA256SigAlg    = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256"
+	ecdsaSHA384SigAlg    = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384"
+	ecdsaSHA512SigAlg    = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512"
 	signedPropertiesType = "http://uri.etsi.org/01903#SignedProperties"
 )
 
@@ -63,7 +66,7 @@ func SignXMLWithXAdESChain(xmlData []byte, signer crypto.Signer, chain []*x509.C
 	root := doc.Root()
 
 	// Determine signature algorithm from key type
-	sigAlgURI, err := signatureAlgorithmURI(cert.PublicKey)
+	sigAlgURI, sigHash, err := signatureAlgorithm(cert.PublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -94,12 +97,12 @@ func SignXMLWithXAdESChain(xmlData []byte, signer crypto.Signer, chain []*x509.C
 	signedInfo := buildSignedInfo(docDigest, signedPropsDigest, signedPropsID, sigID, sigAlgURI)
 
 	// Canonicalize SignedInfo and sign it
-	signedInfoDigest, err := canonicalizeAndHash(signedInfo)
+	signedInfoDigest, err := canonicalizeAndHashWith(signedInfo, sigHash)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize SignedInfo: %w", err)
 	}
 
-	rawSignature, err := signer.Sign(rand.Reader, signedInfoDigest, crypto.SHA256)
+	rawSignature, err := signer.Sign(rand.Reader, signedInfoDigest, sigHash)
 	if err != nil {
 		return nil, fmt.Errorf("failed to sign: %w", err)
 	}
@@ -179,15 +182,26 @@ func buildXAdESObject(sigID, signedPropsID string, cert *x509.Certificate) *etre
 	return object
 }
 
-// signatureAlgorithmURI returns the XML-DSIG SignatureMethod URI for the given public key.
-func signatureAlgorithmURI(pub crypto.PublicKey) (string, error) {
-	switch pub.(type) {
+// signatureAlgorithm returns the XML-DSIG SignatureMethod URI for the given
+// public key and the hash it signs with. An ECDSA key signs with the hash that
+// matches its curve size (P-256 SHA-256, P-384 SHA-384, P-521 SHA-512).
+func signatureAlgorithm(pub crypto.PublicKey) (string, crypto.Hash, error) {
+	switch k := pub.(type) {
 	case *rsa.PublicKey:
-		return rsaSHA256SigAlg, nil
+		return rsaSHA256SigAlg, crypto.SHA256, nil
 	case *ecdsa.PublicKey:
-		return ecdsaSHA256SigAlg, nil
+		switch k.Curve {
+		case elliptic.P256():
+			return ecdsaSHA256SigAlg, crypto.SHA256, nil
+		case elliptic.P384():
+			return ecdsaSHA384SigAlg, crypto.SHA384, nil
+		case elliptic.P521():
+			return ecdsaSHA512SigAlg, crypto.SHA512, nil
+		default:
+			return "", 0, fmt.Errorf("unsupported ECDSA curve %s for XAdES signing", k.Curve.Params().Name)
+		}
 	default:
-		return "", fmt.Errorf("unsupported key type %T for XAdES signing", pub)
+		return "", 0, fmt.Errorf("unsupported key type %T for XAdES signing", pub)
 	}
 }
 
@@ -300,15 +314,17 @@ func digestSignedProperties(object *etree.Element, signedPropsID string) ([]byte
 	return hash[:], nil
 }
 
-// canonicalizeAndHash canonicalizes an element with exclusive C14N and returns its SHA-256 hash.
-func canonicalizeAndHash(el *etree.Element) ([]byte, error) {
+// canonicalizeAndHashWith canonicalizes an element with exclusive C14N and
+// returns its hash with h.
+func canonicalizeAndHashWith(el *etree.Element, h crypto.Hash) ([]byte, error) {
 	canonicalizer := xmldsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("")
 	canonical, err := canonicalizer.Canonicalize(el)
 	if err != nil {
 		return nil, err
 	}
-	hash := sha256.Sum256(canonical)
-	return hash[:], nil
+	hasher := h.New()
+	hasher.Write(canonical)
+	return hasher.Sum(nil), nil
 }
 
 // ecdsaDERSignature holds the two integers from a DER-encoded ECDSA signature.
