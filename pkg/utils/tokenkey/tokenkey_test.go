@@ -313,3 +313,22 @@ func TestOpenNamesMissingPublicKey(t *testing.T) {
 	_, err = tokenkey.Open(cfg, "k", []byte{0x07})
 	assert.ErrorContains(t, err, "no public-key object")
 }
+
+// A token holding the public key without its private key is refused when
+// the key is opened, not at the first signature.
+func TestOpenRefusesMissingPrivateKey(t *testing.T) {
+	if _, err := exec.LookPath("pkcs11-tool"); err != nil {
+		t.Skip("pkcs11-tool not found in PATH")
+	}
+	cfg, _, helper := tokenWithHelper(t)
+	if cfg == nil {
+		return
+	}
+	out, err := exec.Command("pkcs11-tool", "--module", helper.LibPath,
+		"--token-label", helper.TokenName, "--login", "--pin", helper.UserPIN,
+		"--delete-object", "--type", "privkey", "--id", "07").CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	_, err = tokenkey.Open(cfg, "k", []byte{0x07})
+	assert.ErrorContains(t, err, "no private key")
+}

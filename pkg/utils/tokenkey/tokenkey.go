@@ -216,8 +216,8 @@ func Open(c *crypto11.Config, label string, id []byte) (*Key, error) {
 // uniqueKeyPair refuses a selector that matches more than one private key
 // or more than one public key, so the public key a Signer holds and the
 // private key that signs are one pair. Without an ID it pins the selector
-// to the private key's ID. A selector matching nothing is left for
-// NewSigner to report.
+// to the private key's ID. A selector matching no private key is refused;
+// a missing public key is left for NewSigner to report.
 func uniqueKeyPair(pool *pkcs11pool.Pool, sel pkcs11pool.KeySelector) (pkcs11pool.KeySelector, error) {
 	sess, err := pool.Acquire(context.Background())
 	if err != nil {
@@ -232,10 +232,13 @@ func uniqueKeyPair(pool *pkcs11pool.Pool, sel pkcs11pool.KeySelector) (pkcs11poo
 	if err != nil {
 		return sel, err
 	}
+	if len(privs) == 0 {
+		return sel, fmt.Errorf("no private key matches")
+	}
 	if len(privs) > 1 || len(pubs) > 1 {
 		return sel, fmt.Errorf("more than one key pair matches: give a label and an ID that select one")
 	}
-	if sel.ID == nil && len(privs) == 1 {
+	if sel.ID == nil {
 		attrs, err := pool.Ctx().GetAttributeValue(sess, privs[0], []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_ID, nil)})
 		if err != nil {
 			return sel, fmt.Errorf("read the private key's ID: %w", err)
