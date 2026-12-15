@@ -39,6 +39,9 @@ func PoolConfig(c *crypto11.Config) (pkcs11pool.Config, error) {
 	if c.LoginNotSupported {
 		return pkcs11pool.Config{}, fmt.Errorf("PKCS#11 tokens without login are not supported")
 	}
+	if c.PoolWaitTimeout != 0 {
+		return pkcs11pool.Config{}, fmt.Errorf("PKCS#11 session wait timeout is not supported")
+	}
 	if c.UserType != 0 && c.UserType != crypto11.DefaultUserType {
 		return pkcs11pool.Config{}, fmt.Errorf("PKCS#11 user type %#x is not supported: only the normal user (CKU_USER) can sign", c.UserType)
 	}

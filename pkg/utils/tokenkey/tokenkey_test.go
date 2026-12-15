@@ -33,6 +33,7 @@ func TestPoolConfigRefusesDefaultToken(t *testing.T) {
 		"label and slot": {Path: "/m.so", TokenLabel: "t", SlotNumber: &slot},
 		"no login":       {Path: "/m.so", TokenLabel: "t", LoginNotSupported: true},
 		"crypto user":    {Path: "/m.so", TokenLabel: "t", UserType: crypto11.CryptoUser},
+		"wait timeout":   {Path: "/m.so", TokenLabel: "t", PoolWaitTimeout: time.Second},
 	} {
 		_, err := tokenkey.PoolConfig(c)
 		assert.Error(t, err, name)
@@ -242,6 +243,9 @@ func TestExclusiveRefusesWhileKeyOpen(t *testing.T) {
 // A token holding the private key without its public-key object is refused
 // with an error that says so.
 func TestOpenNamesMissingPublicKey(t *testing.T) {
+	if _, err := exec.LookPath("pkcs11-tool"); err != nil {
+		t.Skip("pkcs11-tool not found in PATH")
+	}
 	cfg, _, helper := tokenWithHelper(t)
 	if cfg == nil {
 		return
