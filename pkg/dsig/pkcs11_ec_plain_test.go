@@ -29,7 +29,7 @@ func TestPKCS11Signer_ECDSAPlainXMLDSIG(t *testing.T) {
 	if err := helper.Setup(); err != nil {
 		t.Skipf("Could not set up SoftHSM token: %v", err)
 	}
-	defer helper.Cleanup()
+	defer func() { _ = helper.Cleanup() }()
 
 	cfg := ExtractPKCS11Config(helper.GetPKCS11URI())
 	require.NotNil(t, cfg)
@@ -55,7 +55,7 @@ func TestPKCS11Signer_ECDSAPlainXMLDSIG(t *testing.T) {
 	signer.SetKeyID("02")
 	signer.SetCertFile(certPath)
 	signer.SetXAdES(false)
-	defer signer.Close()
+	defer func() { _ = signer.Close() }()
 	signed, err := signer.Sign([]byte(ecTestXML))
 	require.NoError(t, err)
 	method, sig := signatureParts(t, signed)
