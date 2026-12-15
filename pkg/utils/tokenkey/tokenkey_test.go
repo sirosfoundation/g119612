@@ -34,6 +34,7 @@ func TestPoolConfigRefusesDefaultToken(t *testing.T) {
 		"no login":       {Path: "/m.so", TokenLabel: "t", LoginNotSupported: true},
 		"crypto user":    {Path: "/m.so", TokenLabel: "t", UserType: crypto11.CryptoUser},
 		"wait timeout":   {Path: "/m.so", TokenLabel: "t", PoolWaitTimeout: time.Second},
+		"bare name":      {Path: "m.so", TokenLabel: "t"},
 	} {
 		_, err := tokenkey.PoolConfig(c)
 		assert.Error(t, err, name)
@@ -212,6 +213,48 @@ func TestEmptyKeyIDSelectsByLabel(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = k.Close() }()
 	assert.True(t, pub.Equal(k.Public()))
+}
+
+// A key needs a label or an ID: with neither, any key on the token matches.
+func TestOpenRefusesEmptySelector(t *testing.T) {
+	_, err := tokenkey.Open(&crypto11.Config{Path: "/m.so", TokenLabel: "t"}, "", nil)
+	assert.ErrorContains(t, err, "label or an ID")
+}
+
+// When two keys share the label, an empty ID is refused rather than pairing
+// the public key of one with the private key of the other, whether the
+// private keys, the public keys or both are ambiguous; the ID still selects.
+func TestOpenRefusesAmbiguousLabel(t *testing.T) {
+	if _, err := exec.LookPath("pkcs11-tool"); err != nil {
+		t.Skip("pkcs11-tool not found in PATH")
+	}
+	for name, drop := range map[string]string{"both": "", "private keys": "pubkey", "public keys": "privkey"} {
+		t.Run(name, func(t *testing.T) {
+			cfg, pub, helper := tokenWithHelper(t)
+			if cfg == nil {
+				return
+			}
+			p11, err := crypto11.Configure(cfg)
+			require.NoError(t, err)
+			_, err = p11.GenerateECDSAKeyPairWithLabel([]byte{0x08}, []byte("k"), elliptic.P256())
+			require.NoError(t, err)
+			require.NoError(t, p11.Close())
+			if drop != "" {
+				out, err := exec.Command("pkcs11-tool", "--module", helper.LibPath,
+					"--token-label", helper.TokenName, "--login", "--pin", helper.UserPIN,
+					"--delete-object", "--type", drop, "--id", "08").CombinedOutput()
+				require.NoError(t, err, string(out))
+			}
+
+			_, err = tokenkey.Open(cfg, "k", nil)
+			assert.ErrorContains(t, err, "more than one key pair")
+
+			k, err := tokenkey.Open(cfg, "k", []byte{0x07})
+			require.NoError(t, err)
+			assert.True(t, pub.Equal(k.Public()))
+			require.NoError(t, k.Close())
+		})
+	}
 }
 
 // A closed key refuses to sign or look up certificates.

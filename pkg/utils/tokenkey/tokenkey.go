@@ -29,6 +29,11 @@ func PoolConfig(c *crypto11.Config) (pkcs11pool.Config, error) {
 	if c == nil || c.Path == "" {
 		return pkcs11pool.Config{}, fmt.Errorf("PKCS#11 configuration needs a module path")
 	}
+	// A bare library name is found by the dynamic loader, so it cannot be
+	// matched to the same module named by its path.
+	if !strings.ContainsRune(c.Path, filepath.Separator) {
+		return pkcs11pool.Config{}, fmt.Errorf("PKCS#11 module %q must be given as a path, not a bare library name", c.Path)
+	}
 	if c.TokenSerial != "" {
 		return pkcs11pool.Config{}, fmt.Errorf("PKCS#11 token selection by serial number is not supported: use a token label or slot")
 	}
@@ -78,12 +83,8 @@ type module struct {
 }
 
 // modulePath maps every alias of a module file, relative, absolute or
-// through a symlink, to one absolute path. A bare library name, which the
-// dynamic loader looks up itself, is kept as it is.
+// through a symlink, to one absolute path.
 func modulePath(path string) string {
-	if !strings.ContainsRune(path, filepath.Separator) {
-		return path
-	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return path
@@ -168,6 +169,9 @@ var ErrClosed = errors.New("PKCS#11 key is closed")
 // Open connects to the token and finds the key pair with both the label and
 // the ID.
 func Open(c *crypto11.Config, label string, id []byte) (*Key, error) {
+	if label == "" && len(id) == 0 {
+		return nil, fmt.Errorf("PKCS#11 key needs a label or an ID")
+	}
 	pc, err := PoolConfig(c)
 	if err != nil {
 		return nil, err
@@ -191,6 +195,12 @@ func Open(c *crypto11.Config, label string, id []byte) (*Key, error) {
 		return nil, fmt.Errorf("failed to open PKCS#11 token: %w", err)
 	}
 	sel := pkcs11pool.KeyByLabelAndID(label, id)
+	if sel, err = uniqueKeyPair(pool, sel); err != nil {
+		_ = pool.Close()
+		releaseModule(pc.ModulePath)
+		return nil, fmt.Errorf("PKCS#11 key with label %q and ID %x: %w", label, id, err)
+	}
+	id = sel.ID
 	signer, err := pkcs11pool.NewSigner(pool, sel)
 	if err != nil {
 		if missingPublicKey(pool, sel) {
@@ -201,6 +211,61 @@ func Open(c *crypto11.Config, label string, id []byte) (*Key, error) {
 		return nil, fmt.Errorf("failed to find key pair with label %q and ID %x: %w", label, id, err)
 	}
 	return &Key{module: pc.ModulePath, pool: pool, signer: signer, pub: signer.Public(), label: label, id: id}, nil
+}
+
+// uniqueKeyPair refuses a selector that matches more than one private key
+// or more than one public key, so the public key a Signer holds and the
+// private key that signs are one pair. Without an ID it pins the selector
+// to the private key's ID. A selector matching nothing is left for
+// NewSigner to report.
+func uniqueKeyPair(pool *pkcs11pool.Pool, sel pkcs11pool.KeySelector) (pkcs11pool.KeySelector, error) {
+	sess, err := pool.Acquire(context.Background())
+	if err != nil {
+		return sel, err
+	}
+	defer pool.Release(sess)
+	privs, err := findObjects(pool.Ctx(), sess, pkcs11.CKO_PRIVATE_KEY, sel)
+	if err != nil {
+		return sel, err
+	}
+	pubs, err := findObjects(pool.Ctx(), sess, pkcs11.CKO_PUBLIC_KEY, sel)
+	if err != nil {
+		return sel, err
+	}
+	if len(privs) > 1 || len(pubs) > 1 {
+		return sel, fmt.Errorf("more than one key pair matches: give a label and an ID that select one")
+	}
+	if sel.ID == nil && len(privs) == 1 {
+		attrs, err := pool.Ctx().GetAttributeValue(sess, privs[0], []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_ID, nil)})
+		if err != nil {
+			return sel, fmt.Errorf("read the private key's ID: %w", err)
+		}
+		if len(attrs) == 1 && len(attrs[0].Value) > 0 {
+			sel.ID = attrs[0].Value
+		}
+	}
+	return sel, nil
+}
+
+// findObjects returns up to two objects of class matching sel: enough to
+// tell one from several.
+func findObjects(ctx *pkcs11.Ctx, sess pkcs11.SessionHandle, class uint, sel pkcs11pool.KeySelector) ([]pkcs11.ObjectHandle, error) {
+	template := []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_CLASS, class)}
+	if sel.Label != "" {
+		template = append(template, pkcs11.NewAttribute(pkcs11.CKA_LABEL, sel.Label))
+	}
+	if sel.ID != nil {
+		template = append(template, pkcs11.NewAttribute(pkcs11.CKA_ID, sel.ID))
+	}
+	if err := ctx.FindObjectsInit(sess, template); err != nil {
+		return nil, fmt.Errorf("find objects: %w", err)
+	}
+	defer func() { _ = ctx.FindObjectsFinal(sess) }()
+	handles, _, err := ctx.FindObjects(sess, 2)
+	if err != nil {
+		return nil, fmt.Errorf("find objects: %w", err)
+	}
+	return handles, nil
 }
 
 // missingPublicKey reports whether the token holds the private key selected
