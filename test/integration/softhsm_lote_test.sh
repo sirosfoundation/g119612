@@ -55,20 +55,12 @@ pkcs11-tool --module "$PKCS11_MODULE" \
   --keypairgen --key-type ec:prime256v1 \
   --id 01 --label "signing-key"
 
-# Generate self-signed certificate
-openssl req -new -x509 -nodes \
-  -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-  -keyout "$WORK_DIR/temp-key.pem" \
-  -out "$WORK_DIR/cert.pem" \
-  -days 365 \
-  -subj "/CN=Integration Test Signer"
-
-# Import certificate into token
-pkcs11-tool --module "$PKCS11_MODULE" \
-  --token-label "trust-lists" \
-  --login --pin 1234 \
-  --write-object "$WORK_DIR/cert.pem" --type cert \
-  --id 01 --label "signing-cert"
+# Issue a self-signed certificate for the token key and store it in the
+# token. The signers refuse a certificate that does not certify the key.
+tsl-tool -selfsign-cert \
+  -pkcs11-uri "pkcs11:module=${PKCS11_MODULE};pin=1234;token=trust-lists" \
+  -key-label signing-key -key-id 01 -cert-label signing-cert \
+  -subject "Integration Test Signer" -days 365
 
 echo ""
 echo "--- Token objects ---"
@@ -97,6 +89,10 @@ names:
   - language: en
     value: "Test Issuer"
 entityId: "https://test.example.com"
+address:
+  postal: {streetAddress: Test street 1, locality: Stockholm, countryName: SE}
+  electronic: ["mailto:test@example.org"]
+informationURI: [{language: en, value: "https://test.example.com/"}]
 status: "http://uri.etsi.org/TrstSvc/TrustedList/Svcstatus/granted"
 services:
   - serviceNames:
