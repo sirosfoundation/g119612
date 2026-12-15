@@ -202,6 +202,18 @@ func TestOpenCopiesKeyID(t *testing.T) {
 	assert.True(t, ecdsa.VerifyASN1(pub, digest[:], sig))
 }
 
+// An empty key ID selects the key by label alone.
+func TestEmptyKeyIDSelectsByLabel(t *testing.T) {
+	cfg, pub := token(t)
+	if cfg == nil {
+		return
+	}
+	k, err := tokenkey.Open(cfg, "k", []byte{})
+	require.NoError(t, err)
+	defer func() { _ = k.Close() }()
+	assert.True(t, pub.Equal(k.Public()))
+}
+
 // A closed key refuses to sign or look up certificates.
 func TestClosedKeyRefuses(t *testing.T) {
 	cfg, _ := token(t)

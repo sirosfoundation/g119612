@@ -173,8 +173,13 @@ func Open(c *crypto11.Config, label string, id []byte) (*Key, error) {
 		return nil, err
 	}
 	// The selector reads the ID on every signature: keep a copy the caller
-	// cannot change.
-	id = bytes.Clone(id)
+	// cannot change. An empty ID selects by label alone, as crypto11 did,
+	// rather than only keys whose ID is empty.
+	if len(id) == 0 {
+		id = nil
+	} else {
+		id = bytes.Clone(id)
+	}
 	pc.ModulePath = modulePath(pc.ModulePath)
 	ctx, err := acquireModule(pc.ModulePath)
 	if err != nil {
