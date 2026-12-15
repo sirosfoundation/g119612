@@ -110,6 +110,19 @@ refuse_input() {
 }
 check_inputs "$T/signer.pem" || fail "valid inputs refused"
 grep -Fx "SIGNER=$T/signer.pem" "$T/check.log" >/dev/null || fail "signer path missing"
+mkdir "$T/fetch-bin"
+cat > "$T/fetch-bin/curl" <<'EOF'
+#!/usr/bin/env bash
+while [ "$1" != -o ]; do shift; done
+cp "$ANCHOR_CERT" "$2"
+EOF
+chmod +x "$T/fetch-bin/curl"
+PATH="$T/fetch-bin:$PATH" ANCHOR_CERT="$T/anchor.pem" ANCHOR_URLS='{"type":"https://example.org/cert"}' \
+  check_inputs "$T/signer.pem" || { cat "$T/check.log"; fail "HTTPS anchor refused"; }
+grep -Fx "ANCHORS=$T/anchors/anchors.json" "$T/check.log" >/dev/null || fail "anchors path missing"
+[ "$(jq -r '.type' "$T/anchors/anchors.json")" = "$T/anchors/1.pem" ] || fail "anchor mapping missing"
+cmp "$T/anchor.pem" "$T/anchors/1.pem" || fail "fetched anchor differs"
+ok "HTTPS anchor fetched and mapped"
 ln -s "$T/anchor.pem" "$L/providers-list/link"
 refuse_input "list symlink" "symbolic links"
 rm "$L/providers-list/link"
@@ -142,6 +155,11 @@ done
 cmp "$T/signer.pem" "$stage/signer.pem" || fail "sign-all signer differs"
 verify_jws "$stage/providers.json.jws" "$stage/signer.pem" SHA384 || fail "staged LoTE signature invalid"
 verify_xml "$stage/tsl.xml" TrustServiceStatusList || fail "staged TSL signature invalid"
+lotl=("$stage"/*.json)
+[ "${#lotl[@]}" = 3 ] || fail "sign-all did not publish three lists"
+for f in "${lotl[@]}"; do
+  verify_jws "$f.jws" "$stage/signer.pem" SHA384 || fail "staged signature invalid: $f"
+done
 ok "sign-all stages multiple signed lists and signer"
 
 mkdir "$T/collisions"

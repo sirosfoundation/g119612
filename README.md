@@ -469,7 +469,49 @@ Contributions are welcome! Please feel free to submit issues or pull requests.
 
 ```bash
 make test
+make coverage-profile       # write cover.out
+make check-coverage         # generate and check coverage
+make test-trust-lists       # SoftHSM2 signing integration tests
+make shellcheck             # lint shell scripts
+make lint                   # gosec and staticcheck
+make govulncheck
 ```
+
+The trust-list tests need SoftHSM2, OpenSC (`pkcs11-tool`), xmlsec1,
+OpenSSL, jq, and Python 3 with cryptography. `make lint` needs gosec and
+staticcheck; `make shellcheck` needs ShellCheck. Run `make help` for all
+targets. To reproduce a release build, use
+`make release-build VERSION=v0.8.8 BINARY=tsl-tool-linux-amd64`; to check an
+existing binary, use `make check-baseline-isa BINARY=tsl-tool-linux-amd64`.
+Publishing requires `gh` authentication and can be run with
+`make publish-release TAG=v0.8.8 DIR=dist` (set `GH_REPO` if needed).
+
+### Reusable trust-list workflow
+
+The reusable `.github/workflows/trust-lists.yml` checks out its scripts at
+`scripts-ref`, or at `tsl-tool-version` when `scripts-ref` is unset. Update
+the workflow ref and `tsl-tool-version` together to a release containing the
+matching scripts (v0.8.8 or later for this version of the workflow). If using
+`scripts-ref`, update it to a compatible ref instead; older refs such as v0.8.7
+do not contain the extracted scripts. Release this workflow and its scripts
+together under a new tag before callers adopt it.
+
+On a signer host, the same steps can be run directly without Make:
+
+```bash
+export PKCS11_CONFIG_ENV=SOFTHSM2_CONF KEY_ID=0a ANCHOR_URLS=''
+scripts/trust-lists/check-inputs.sh /path/to/lists /path/to/signer.pem /path/to/work
+# Export the SIGNER and, when present, ANCHORS paths printed above.
+export SIGNER=/path/to/signer.pem
+export PKCS11_MODULE=/path/to/pkcs11.so TOKEN_LABEL=lists KEY_LABEL=list-key
+export PUBLISHED_URL='' # or the HTTPS base URL ending in /
+# Set PKCS11_PIN in the environment using your secret manager.
+scripts/trust-lists/sign-all.sh /path/to/lists "$SIGNER" /path/to/stage
+```
+
+Set `PKCS11_CONFIG` to the module configuration file when needed. The stage
+directory is replaced on each signing run; it contains the signed lists and
+`signer.pem`. Do not pass the PIN on the command line.
 
 ### Code Generation
 
