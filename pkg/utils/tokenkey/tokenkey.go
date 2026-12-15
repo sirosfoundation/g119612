@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/ThalesGroup/crypto11"
@@ -72,13 +73,21 @@ type module struct {
 	owned bool
 }
 
-// modulePath resolves symlinks so every alias of a module maps to one entry.
-// A bare library name, which the dynamic loader resolves itself, is kept.
+// modulePath maps every alias of a module file, relative, absolute or
+// through a symlink, to one absolute path. A bare library name, which the
+// dynamic loader looks up itself, is kept as it is.
 func modulePath(path string) string {
-	if r, err := filepath.EvalSymlinks(path); err == nil {
+	if !strings.ContainsRune(path, filepath.Separator) {
+		return path
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
 		return r
 	}
-	return path
+	return abs
 }
 
 // Exclusive runs fn while no key of this package has the module at path

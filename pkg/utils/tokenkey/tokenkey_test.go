@@ -157,6 +157,32 @@ func TestModuleAliasesShareModule(t *testing.T) {
 	require.NoError(t, a.Close())
 }
 
+// A relative path to the module and its absolute path are one module.
+func TestRelativeModulePathSharesModule(t *testing.T) {
+	cfg, pub := token(t)
+	if cfg == nil {
+		return
+	}
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	rel, err := filepath.Rel(wd, cfg.Path)
+	require.NoError(t, err)
+	relative := *cfg
+	relative.Path = "." + string(filepath.Separator) + rel
+
+	b, err := tokenkey.Open(&relative, "k", []byte{0x07})
+	require.NoError(t, err)
+	a, err := tokenkey.Open(cfg, "k", []byte{0x07})
+	require.NoError(t, err)
+	require.NoError(t, b.Close())
+
+	digest := sha256.Sum256([]byte("payload"))
+	sig, err := a.Sign(rand.Reader, digest[:], nil)
+	require.NoError(t, err)
+	assert.True(t, ecdsa.VerifyASN1(pub, digest[:], sig))
+	require.NoError(t, a.Close())
+}
+
 // A closed key refuses to sign or look up certificates.
 func TestClosedKeyRefuses(t *testing.T) {
 	cfg, _ := token(t)
