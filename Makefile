@@ -4,15 +4,24 @@ MODULE = $(shell go list -m)
 VERSION ?= $(shell git describe --tags --always --dirty --match=v* 2> /dev/null || echo "1.0.0")
 PACKAGES = $(shell go list ./... | grep -v /vendor/)
 LDFLAGS := -ldflags "-X main.Version=${VERSION}"
-GOBIN ?= $$(go env GOPATH)/bin
+GOBIN ?= $(shell go env GOBIN)
+GO_BIN = $(if $(GOBIN),$(GOBIN),$(shell go env GOPATH | cut -d: -f1)/bin)
 BINARY ?= tsl-tool-linux-amd64
 TAG ?= $(VERSION)
 DIR ?= dist
 
 .PHONY: install-deps-ubuntu
-install-deps-ubuntu: ## install Ubuntu test and lint dependencies (requires Go)
+install-deps-ubuntu: ## install Ubuntu Go, test and lint dependencies
 	sudo apt-get update
 	sudo apt-get install -y build-essential libsofthsm2-dev softhsm2 opensc xmlsec1 openssl jq python3-cryptography xsltproc shellcheck
+	@set -e; if ! command -v go >/dev/null 2>&1; then \
+		sudo apt-get install -y golang-go; \
+		if [ -z "$$(cd / && go env GOTOOLCHAIN 2>/dev/null)" ]; then \
+			sudo apt-get install -y golang-1.21-go; \
+			sudo ln -s /usr/lib/go-1.21/bin/go /usr/local/bin/go; \
+		fi; \
+	fi
+	@test -n "$$(cd / && go env GOTOOLCHAIN 2>/dev/null)" || { echo "Go 1.21 or newer is required for automatic toolchain selection" >&2; exit 1; }
 	go install github.com/securego/gosec/v2/cmd/gosec@latest
 	go install honnef.co/go/tools/cmd/staticcheck@latest
 
@@ -26,7 +35,7 @@ coverage-profile: ## generate cover.out
 
 .PHONY: check-coverage
 check-coverage: install-go-test-coverage coverage-profile ## generate and check coverage
-	${GOBIN}/go-test-coverage --config=./.testcoverage.yml
+	"$(GO_BIN)/go-test-coverage" --config=./.testcoverage.yml
 
 .PHONY: default
 default: build ## build the default binary
@@ -68,7 +77,7 @@ test-trust-lists: ## build tsl-tool and test the trust-list scripts with SoftHSM
 .PHONY: govulncheck
 govulncheck: ## install and run govulncheck
 	go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-	${GOBIN}/govulncheck ./...
+	"$(GO_BIN)/govulncheck" ./...
 
 .PHONY: lint
 lint: gosec staticcheck ## run Go security and static analysis
@@ -114,12 +123,12 @@ gen-lote: ## generate TS 119 602 (LoTE) XML types from xsd
 gosec: ## run gosec
 	$(info Run gosec)
 	# G107 is excluded because where http.Get(url) is used the url can't be a constant.
-	gosec -exclude=G107 -color -nosec -tests ./...
+	PATH="$(GO_BIN):$$PATH" gosec -exclude=G107 -color -nosec -tests ./...
 
 .PHONY: staticcheck
 staticcheck: ## run staticcheck
 	$(info Run staticcheck)
-	staticcheck ./...
+	PATH="$(GO_BIN):$$PATH" staticcheck ./...
 
 
 .PHONY: vscode

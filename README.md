@@ -462,7 +462,7 @@ Contributions are welcome! Please feel free to submit issues or pull requests.
 
 ### Development Requirements
 
-- Go 1.25 or later
+- Go (version specified in `go.mod`)
 - Make
 
 ### Running Tests
@@ -477,11 +477,11 @@ make lint                   # gosec and staticcheck
 make govulncheck
 ```
 
-On Ubuntu, install Go as specified in `go.mod`, then run
-`make install-deps-ubuntu` to install the test and lint dependencies using
-`sudo apt-get` and `go install`. Ensure Go's binary installation directory
-(`go env GOBIN`, or `$(go env GOPATH)/bin` when GOBIN is unset) is in `PATH`.
-The trust-list CI job uses the same target.
+On Ubuntu, run `make install-deps-ubuntu` to install Go if absent and the test
+and lint dependencies using `sudo apt-get` and `go install`. The Go bootstrap
+must be version 1.21 or newer; it downloads the toolchain required by `go.mod`
+when automatic toolchain selection is enabled. Existing Go installations are
+not replaced. The trust-list CI job uses the same target.
 
 The trust-list tests need SoftHSM2, OpenSC (`pkcs11-tool`), xmlsec1,
 OpenSSL, jq, and Python 3 with cryptography. `make lint` needs gosec and
