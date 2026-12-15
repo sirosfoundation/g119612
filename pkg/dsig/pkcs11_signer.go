@@ -120,6 +120,10 @@ func (ps *PKCS11Signer) Close() error {
 // Parameter:
 //   - id: Hex string ID to identify the key and certificate in the HSM
 func (ps *PKCS11Signer) SetKeyID(id string) {
+	if id != ps.keyID {
+		// A key opened under the old ID must not keep signing.
+		_ = ps.Close()
+	}
 	ps.keyID = id
 }
 
@@ -183,7 +187,7 @@ func (ps *PKCS11Signer) Sign(xmlData []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	privateKey := key.Signer
+	privateKey := crypto.Signer(key)
 
 	// Use XAdES-B-B signing if enabled
 	if ps.xades {

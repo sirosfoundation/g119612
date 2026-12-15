@@ -8,6 +8,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -22,11 +25,14 @@ import (
 func TestPoolConfigRefusesDefaultToken(t *testing.T) {
 	slot, neg := 3, -1
 	for name, c := range map[string]*crypto11.Config{
-		"nil":           nil,
-		"no module":     {TokenLabel: "t"},
-		"no token/slot": {Path: "/m.so"},
-		"serial":        {Path: "/m.so", TokenLabel: "t", TokenSerial: "123"},
-		"negative slot": {Path: "/m.so", SlotNumber: &neg},
+		"nil":            nil,
+		"no module":      {TokenLabel: "t"},
+		"no token/slot":  {Path: "/m.so"},
+		"serial":         {Path: "/m.so", TokenLabel: "t", TokenSerial: "123"},
+		"negative slot":  {Path: "/m.so", SlotNumber: &neg},
+		"label and slot": {Path: "/m.so", TokenLabel: "t", SlotNumber: &slot},
+		"no login":       {Path: "/m.so", TokenLabel: "t", LoginNotSupported: true},
+		"crypto user":    {Path: "/m.so", TokenLabel: "t", UserType: crypto11.CryptoUser},
 	} {
 		_, err := tokenkey.PoolConfig(c)
 		assert.Error(t, err, name)
@@ -34,7 +40,7 @@ func TestPoolConfigRefusesDefaultToken(t *testing.T) {
 	pc, err := tokenkey.PoolConfig(&crypto11.Config{Path: "/m.so", SlotNumber: &slot, Pin: "1"})
 	require.NoError(t, err)
 	assert.Equal(t, uint(3), pc.SlotID)
-	pc, err = tokenkey.PoolConfig(&crypto11.Config{Path: "/m.so", TokenLabel: "t"})
+	pc, err = tokenkey.PoolConfig(&crypto11.Config{Path: "/m.so", TokenLabel: "t", UserType: crypto11.DefaultUserType})
 	require.NoError(t, err)
 	assert.Equal(t, "t", pc.TokenLabel)
 }
@@ -43,10 +49,15 @@ func TestPoolConfigRefusesDefaultToken(t *testing.T) {
 // label "k", plus a certificate labelled "match" over that key and one
 // labelled "other" over an unrelated key, both filed under the key's ID.
 func token(t *testing.T) (*crypto11.Config, *ecdsa.PublicKey) {
+	cfg, pub, _ := tokenWithHelper(t)
+	return cfg, pub
+}
+
+func tokenWithHelper(t *testing.T) (*crypto11.Config, *ecdsa.PublicKey, *test.SoftHSMTestHelper) {
 	t.Helper()
 	helper := test.SkipIfSoftHSMUnavailable(t)
 	if helper == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err := helper.Setup(); err != nil {
 		t.Skipf("Could not set up SoftHSM token: %v", err)
@@ -71,7 +82,7 @@ func token(t *testing.T) (*crypto11.Config, *ecdsa.PublicKey) {
 		require.NoError(t, err)
 		require.NoError(t, p11.ImportCertificateWithLabel([]byte{0x07}, []byte(label), cert))
 	}
-	return cfg, key.Public().(*ecdsa.PublicKey)
+	return cfg, key.Public().(*ecdsa.PublicKey), helper
 }
 
 // The token certificate must certify the signing key: one filed under the
@@ -108,7 +119,7 @@ func TestKeysShareModule(t *testing.T) {
 	require.NoError(t, a.Close())
 
 	digest := sha256.Sum256([]byte("payload"))
-	sig, err := b.Signer.Sign(rand.Reader, digest[:], nil)
+	sig, err := b.Sign(rand.Reader, digest[:], nil)
 	require.NoError(t, err)
 	assert.True(t, ecdsa.VerifyASN1(pub, digest[:], sig))
 	require.NoError(t, b.Close())
@@ -116,4 +127,86 @@ func TestKeysShareModule(t *testing.T) {
 	c, err := tokenkey.Open(cfg, "k", []byte{0x07})
 	require.NoError(t, err)
 	require.NoError(t, c.Close())
+}
+
+// A symlink to the module and the module itself are one module: closing the
+// key opened through one path leaves the key opened through the other able
+// to sign.
+func TestModuleAliasesShareModule(t *testing.T) {
+	cfg, pub := token(t)
+	if cfg == nil {
+		return
+	}
+	link := filepath.Join(t.TempDir(), "module.so")
+	require.NoError(t, os.Symlink(cfg.Path, link))
+	aliased := *cfg
+	aliased.Path = link
+
+	// The key opened first initializes the module; closing it must not
+	// finalize the module under the key opened through the other path.
+	b, err := tokenkey.Open(&aliased, "k", []byte{0x07})
+	require.NoError(t, err)
+	a, err := tokenkey.Open(cfg, "k", []byte{0x07})
+	require.NoError(t, err)
+	require.NoError(t, b.Close())
+
+	digest := sha256.Sum256([]byte("payload"))
+	sig, err := a.Sign(rand.Reader, digest[:], nil)
+	require.NoError(t, err)
+	assert.True(t, ecdsa.VerifyASN1(pub, digest[:], sig))
+	require.NoError(t, a.Close())
+}
+
+// A closed key refuses to sign or look up certificates.
+func TestClosedKeyRefuses(t *testing.T) {
+	cfg, _ := token(t)
+	if cfg == nil {
+		return
+	}
+	k, err := tokenkey.Open(cfg, "k", []byte{0x07})
+	require.NoError(t, err)
+	require.NoError(t, k.Close())
+	digest := sha256.Sum256([]byte("payload"))
+	_, err = k.Sign(rand.Reader, digest[:], nil)
+	assert.ErrorIs(t, err, tokenkey.ErrClosed)
+	_, err = k.Chain("", "match")
+	assert.ErrorIs(t, err, tokenkey.ErrClosed)
+}
+
+// Exclusive refuses while a key has the module open, through any alias, and
+// runs once the last key has closed.
+func TestExclusiveRefusesWhileKeyOpen(t *testing.T) {
+	cfg, _ := token(t)
+	if cfg == nil {
+		return
+	}
+	link := filepath.Join(t.TempDir(), "module.so")
+	require.NoError(t, os.Symlink(cfg.Path, link))
+
+	k, err := tokenkey.Open(cfg, "k", []byte{0x07})
+	require.NoError(t, err)
+	ran := false
+	err = tokenkey.Exclusive(link, func() error { ran = true; return nil })
+	assert.ErrorContains(t, err, "in use")
+	assert.False(t, ran)
+
+	require.NoError(t, k.Close())
+	require.NoError(t, tokenkey.Exclusive(link, func() error { ran = true; return nil }))
+	assert.True(t, ran)
+}
+
+// A token holding the private key without its public-key object is refused
+// with an error that says so.
+func TestOpenNamesMissingPublicKey(t *testing.T) {
+	cfg, _, helper := tokenWithHelper(t)
+	if cfg == nil {
+		return
+	}
+	out, err := exec.Command("pkcs11-tool", "--module", helper.LibPath,
+		"--token-label", helper.TokenName, "--login", "--pin", helper.UserPIN,
+		"--delete-object", "--type", "pubkey", "--id", "07").CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	_, err = tokenkey.Open(cfg, "k", []byte{0x07})
+	assert.ErrorContains(t, err, "no public-key object")
 }

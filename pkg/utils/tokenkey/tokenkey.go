@@ -9,6 +9,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"path/filepath"
 	"sync"
 
 	"github.com/ThalesGroup/crypto11"
@@ -28,6 +30,16 @@ func PoolConfig(c *crypto11.Config) (pkcs11pool.Config, error) {
 	if c.TokenSerial != "" {
 		return pkcs11pool.Config{}, fmt.Errorf("PKCS#11 token selection by serial number is not supported: use a token label or slot")
 	}
+	if c.TokenLabel != "" && c.SlotNumber != nil {
+		return pkcs11pool.Config{}, fmt.Errorf("PKCS#11 configuration names both a token label and a slot: use one")
+	}
+	// pkcs11pool always logs in as the normal user.
+	if c.LoginNotSupported {
+		return pkcs11pool.Config{}, fmt.Errorf("PKCS#11 tokens without login are not supported")
+	}
+	if c.UserType != 0 && c.UserType != crypto11.DefaultUserType {
+		return pkcs11pool.Config{}, fmt.Errorf("PKCS#11 user type %#x is not supported: only the normal user (CKU_USER) can sign", c.UserType)
+	}
 	pc := pkcs11pool.Config{ModulePath: c.Path, PIN: c.Pin, TokenLabel: c.TokenLabel, PoolSize: 1}
 	switch {
 	case c.TokenLabel != "":
@@ -44,6 +56,8 @@ func PoolConfig(c *crypto11.Config) (pkcs11pool.Config, error) {
 // modules holds each loaded PKCS#11 module with a count of the open keys
 // using it. A module is initialized once per process and finalized when its
 // last key closes, so two signers on one module never finalize each other.
+// Modules are keyed by their resolved path, so a symlink and its target
+// share one count.
 var (
 	modulesMu sync.Mutex
 	modules   = map[string]*module{}
@@ -56,6 +70,29 @@ type module struct {
 	// else in this process (for example crypto11); it is then never
 	// finalized here.
 	owned bool
+}
+
+// modulePath resolves symlinks so every alias of a module maps to one entry.
+// A bare library name, which the dynamic loader resolves itself, is kept.
+func modulePath(path string) string {
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		return r
+	}
+	return path
+}
+
+// Exclusive runs fn while no key of this package has the module at path
+// open, and keeps keys from opening it until fn returns. Code that opens the
+// module through crypto11, which keeps its own module registry and would
+// otherwise finalize the module under an open key or fail to initialize it,
+// runs inside Exclusive. It refuses when a key has the module open.
+func Exclusive(path string, fn func() error) error {
+	modulesMu.Lock()
+	defer modulesMu.Unlock()
+	if _, ok := modules[modulePath(path)]; ok {
+		return fmt.Errorf("PKCS#11 module %s is in use by an open signing key", path)
+	}
+	return fn()
 }
 
 func acquireModule(path string) (*pkcs11.Ctx, error) {
@@ -99,14 +136,21 @@ func releaseModule(path string) {
 	m.ctx.Destroy()
 }
 
-// Key is a token signing key and the pool it was found through.
+// Key is a token signing key and the pool it was found through. It is a
+// crypto.Signer. Close waits for signatures and certificate lookups in
+// progress, and the key refuses to sign once closed.
 type Key struct {
+	mu     sync.RWMutex
 	module string
 	pool   *pkcs11pool.Pool
-	Signer *pkcs11pool.Signer
+	signer *pkcs11pool.Signer
+	pub    crypto.PublicKey
 	label  string
 	id     []byte
 }
+
+// ErrClosed is returned by a Key used after Close.
+var ErrClosed = errors.New("PKCS#11 key is closed")
 
 // Open connects to the token and finds the key pair with both the label and
 // the ID.
@@ -115,6 +159,7 @@ func Open(c *crypto11.Config, label string, id []byte) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
+	pc.ModulePath = modulePath(pc.ModulePath)
 	ctx, err := acquireModule(pc.ModulePath)
 	if err != nil {
 		return nil, err
@@ -124,20 +169,44 @@ func Open(c *crypto11.Config, label string, id []byte) (*Key, error) {
 		releaseModule(pc.ModulePath)
 		return nil, fmt.Errorf("failed to open PKCS#11 token: %w", err)
 	}
-	signer, err := pkcs11pool.NewSigner(pool, pkcs11pool.KeyByLabelAndID(label, id))
+	sel := pkcs11pool.KeyByLabelAndID(label, id)
+	signer, err := pkcs11pool.NewSigner(pool, sel)
 	if err != nil {
+		if missingPublicKey(pool, sel) {
+			err = fmt.Errorf("the token has the private key but no public-key object for it, which signing needs: %w", err)
+		}
 		_ = pool.Close()
 		releaseModule(pc.ModulePath)
-		return nil, fmt.Errorf("failed to find private key with label %q and ID %x: %w", label, id, err)
+		return nil, fmt.Errorf("failed to find key pair with label %q and ID %x: %w", label, id, err)
 	}
-	return &Key{module: pc.ModulePath, pool: pool, Signer: signer, label: label, id: id}, nil
+	return &Key{module: pc.ModulePath, pool: pool, signer: signer, pub: signer.Public(), label: label, id: id}, nil
+}
+
+// missingPublicKey reports whether the token holds the private key selected
+// but no public-key object for it.
+func missingPublicKey(pool *pkcs11pool.Pool, sel pkcs11pool.KeySelector) bool {
+	sess, err := pool.Acquire(context.Background())
+	if err != nil {
+		return false
+	}
+	defer pool.Release(sess)
+	if _, err := pool.FindPrivateKey(sess, sel); err != nil {
+		return false
+	}
+	_, err = pool.FindPublicKey(sess, sel)
+	return err != nil
 }
 
 // Chain returns the signing certificate, leaf first: from certFile when set
 // (with the rest of its chain), otherwise from the token by certLabel and the
 // key's ID. Either way the certificate must certify the key that signs.
 func (k *Key) Chain(certFile, certLabel string) ([]*x509.Certificate, error) {
-	pub := k.Signer.Public()
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	if k.pool == nil {
+		return nil, ErrClosed
+	}
+	pub := k.pub
 	if certFile != "" {
 		return x509util.LoadCertificateChainForKey(certFile, pub,
 			fmt.Sprintf("token key %q (ID %x)", k.label, k.id))
@@ -150,11 +219,24 @@ func (k *Key) Chain(certFile, certLabel string) ([]*x509.Certificate, error) {
 }
 
 // Public returns the key's public key.
-func (k *Key) Public() crypto.PublicKey { return k.Signer.Public() }
+func (k *Key) Public() crypto.PublicKey { return k.pub }
+
+// Sign signs digest with the token key.
+func (k *Key) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	if k.pool == nil {
+		return nil, ErrClosed
+	}
+	return k.signer.Sign(rand, digest, opts)
+}
 
 // Close releases the token sessions, and the module when no other open key
-// uses it. Closing twice is harmless.
+// uses it, once signatures in progress have finished. Closing twice is
+// harmless.
 func (k *Key) Close() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	if k.pool == nil {
 		return nil
 	}

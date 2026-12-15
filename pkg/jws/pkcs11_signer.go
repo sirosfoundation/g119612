@@ -42,6 +42,10 @@ func NewPKCS11Signer(config *crypto11.Config, keyLabel, certLabel string) *PKCS1
 
 // SetKeyID sets the hex ID for key and certificate lookups.
 func (s *PKCS11Signer) SetKeyID(id string) {
+	if id != s.keyID {
+		// A key opened under the old ID must not keep signing.
+		_ = s.Close()
+	}
 	s.keyID = id
 }
 
@@ -80,7 +84,7 @@ func (s *PKCS11Signer) Sign(payload []byte) (string, error) {
 
 	// Wrap the token signer as jose.OpaqueSigner so go-jose can use it
 	opaque := &pkcs11OpaqueSigner{
-		signer: key.Signer,
+		signer: key,
 		cert:   cert,
 		alg:    alg,
 	}
