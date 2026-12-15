@@ -183,6 +183,24 @@ func TestRelativeModulePathSharesModule(t *testing.T) {
 	require.NoError(t, a.Close())
 }
 
+// Changing the caller's ID buffer after Open does not change the key.
+func TestOpenCopiesKeyID(t *testing.T) {
+	cfg, pub := token(t)
+	if cfg == nil {
+		return
+	}
+	id := []byte{0x07}
+	k, err := tokenkey.Open(cfg, "k", id)
+	require.NoError(t, err)
+	defer func() { _ = k.Close() }()
+	id[0] = 0x08
+
+	digest := sha256.Sum256([]byte("payload"))
+	sig, err := k.Sign(rand.Reader, digest[:], nil)
+	require.NoError(t, err)
+	assert.True(t, ecdsa.VerifyASN1(pub, digest[:], sig))
+}
+
 // A closed key refuses to sign or look up certificates.
 func TestClosedKeyRefuses(t *testing.T) {
 	cfg, _ := token(t)

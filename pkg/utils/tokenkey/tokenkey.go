@@ -4,6 +4,7 @@
 package tokenkey
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/x509"
@@ -168,6 +169,9 @@ func Open(c *crypto11.Config, label string, id []byte) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The selector reads the ID on every signature: keep a copy the caller
+	// cannot change.
+	id = bytes.Clone(id)
 	pc.ModulePath = modulePath(pc.ModulePath)
 	ctx, err := acquireModule(pc.ModulePath)
 	if err != nil {
