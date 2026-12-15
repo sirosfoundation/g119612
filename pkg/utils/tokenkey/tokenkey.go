@@ -204,7 +204,7 @@ func Open(c *crypto11.Config, label string, id []byte) (*Key, error) {
 	signer, err := pkcs11pool.NewSigner(pool, sel)
 	if err != nil {
 		if missingPublicKey(pool, sel) {
-			err = fmt.Errorf("the token has the private key but no public-key object for it, which signing needs: %w", err)
+			err = fmt.Errorf("the token has the private key but no public-key object with the same label and ID, which signing needs: %w", err)
 		}
 		_ = pool.Close()
 		releaseModule(pc.ModulePath)
@@ -248,7 +248,8 @@ func uniqueKeyPair(pool *pkcs11pool.Pool, sel pkcs11pool.KeySelector) (pkcs11poo
 }
 
 // findObjects returns up to two objects of class matching sel: enough to
-// tell one from several.
+// tell one from several. A module may return fewer handles per call than
+// asked for, so it reads until it has two or the search is exhausted.
 func findObjects(ctx *pkcs11.Ctx, sess pkcs11.SessionHandle, class uint, sel pkcs11pool.KeySelector) ([]pkcs11.ObjectHandle, error) {
 	template := []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_CLASS, class)}
 	if sel.Label != "" {
@@ -261,9 +262,24 @@ func findObjects(ctx *pkcs11.Ctx, sess pkcs11.SessionHandle, class uint, sel pkc
 		return nil, fmt.Errorf("find objects: %w", err)
 	}
 	defer func() { _ = ctx.FindObjectsFinal(sess) }()
-	handles, _, err := ctx.FindObjects(sess, 2)
-	if err != nil {
-		return nil, fmt.Errorf("find objects: %w", err)
+	return upToTwo(func(max int) ([]pkcs11.ObjectHandle, error) {
+		h, _, err := ctx.FindObjects(sess, max)
+		return h, err
+	})
+}
+
+// upToTwo calls next until it has two handles or next returns none.
+func upToTwo(next func(max int) ([]pkcs11.ObjectHandle, error)) ([]pkcs11.ObjectHandle, error) {
+	var handles []pkcs11.ObjectHandle
+	for len(handles) < 2 {
+		batch, err := next(2 - len(handles))
+		if err != nil {
+			return nil, fmt.Errorf("find objects: %w", err)
+		}
+		if len(batch) == 0 {
+			break
+		}
+		handles = append(handles, batch...)
 	}
 	return handles, nil
 }
