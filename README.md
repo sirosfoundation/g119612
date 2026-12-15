@@ -477,6 +477,12 @@ make lint                   # gosec and staticcheck
 make govulncheck
 ```
 
+On Ubuntu, install Go as specified in `go.mod`, then run
+`make install-deps-ubuntu` to install the test and lint dependencies using
+`sudo apt-get` and `go install`. Ensure Go's binary installation directory
+(`go env GOBIN`, or `$(go env GOPATH)/bin` when GOBIN is unset) is in `PATH`.
+The trust-list CI job uses the same target.
+
 The trust-list tests need SoftHSM2, OpenSC (`pkcs11-tool`), xmlsec1,
 OpenSSL, jq, and Python 3 with cryptography. `make lint` needs gosec and
 staticcheck; `make shellcheck` needs ShellCheck. Run `make help` for all

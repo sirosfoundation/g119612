@@ -1,11 +1,20 @@
+.DEFAULT_GOAL := help
+
 MODULE = $(shell go list -m)
 VERSION ?= $(shell git describe --tags --always --dirty --match=v* 2> /dev/null || echo "1.0.0")
-PACKAGES := $(shell go list ./... | grep -v /vendor/)
+PACKAGES = $(shell go list ./... | grep -v /vendor/)
 LDFLAGS := -ldflags "-X main.Version=${VERSION}"
 GOBIN ?= $$(go env GOPATH)/bin
 BINARY ?= tsl-tool-linux-amd64
 TAG ?= $(VERSION)
 DIR ?= dist
+
+.PHONY: install-deps-ubuntu
+install-deps-ubuntu: ## install Ubuntu test and lint dependencies (requires Go)
+	sudo apt-get update
+	sudo apt-get install -y build-essential libsofthsm2-dev softhsm2 opensc xmlsec1 openssl jq python3-cryptography xsltproc shellcheck
+	go install github.com/securego/gosec/v2/cmd/gosec@latest
+	go install honnef.co/go/tools/cmd/staticcheck@latest
 
 .PHONY: install-go-test-coverage
 install-go-test-coverage: ## install the coverage checker

@@ -59,7 +59,7 @@ jobs:
       with:
          go-version-file: go.mod
     - name: install dependencies
-      run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc xmlsec1 jq python3-cryptography
+      run: make install-deps-ubuntu
     - name: run scripts/trust-lists/test.sh
       run: make test-trust-lists
   shellcheck:
