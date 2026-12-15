@@ -24,11 +24,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libsofthsm2-dev
 
       - name: Build
-        run: |
-          BINARY="tsl-tool-linux-amd64"
-          go build -ldflags "-X main.Version=${{ github.ref_name }}" \
-            -o "$BINARY" ./cmd/tsl-tool
-          scripts/check-baseline-isa.sh "$BINARY"
+        run: make release-build VERSION="$VERSION" BINARY=tsl-tool-linux-amd64
+        env:
+          VERSION: ${{ github.ref_name }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -42,23 +40,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
       - name: Create or update release
-        run: |
-          TAG="${{ github.ref_name }}"
-          if gh release view "$TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/* \
-              --repo "${{ github.repository }}" \
-              --clobber
-          else
-            gh release create "$TAG" dist/* \
-              --repo "${{ github.repository }}" \
-              --title "tsl-tool $TAG" \
-              --generate-notes
-          fi
+        run: make publish-release TAG="$TAG" DIR=dist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}

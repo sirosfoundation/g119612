@@ -3,18 +3,24 @@ VERSION ?= $(shell git describe --tags --always --dirty --match=v* 2> /dev/null 
 PACKAGES := $(shell go list ./... | grep -v /vendor/)
 LDFLAGS := -ldflags "-X main.Version=${VERSION}"
 GOBIN ?= $$(go env GOPATH)/bin
+BINARY ?= tsl-tool-linux-amd64
+TAG ?= $(VERSION)
+DIR ?= dist
 
 .PHONY: install-go-test-coverage
-install-go-test-coverage:
+install-go-test-coverage: ## install the coverage checker
 	go install github.com/vladopajic/go-test-coverage/v2@latest
 
-.PHONY: check-coverage ## check test coverage and generate report
-check-coverage: install-go-test-coverage ## generate coverage report
+.PHONY: coverage-profile
+coverage-profile: ## generate cover.out
 	go test -tags softhsm ./... -coverprofile=./cover.out -covermode=atomic -coverpkg=./...
+
+.PHONY: check-coverage
+check-coverage: install-go-test-coverage coverage-profile ## generate and check coverage
 	${GOBIN}/go-test-coverage --config=./.testcoverage.yml
 
 .PHONY: default
-default: build
+default: build ## build the default binary
 
 # generate help info from comments: thanks to https://marmelab.com/blog/2016/02/29/auto-documented-makefile.html
 .PHONY: help
@@ -22,7 +28,7 @@ help: ## help information about make commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
 
 .PHONY: test
-test:
+test: ## run the Go tests
 	go test -tags softhsm -v ./...
 
 .PHONY: build
@@ -31,6 +37,36 @@ build: tsl-tool ## build tsl-tool binary
 .PHONY: tsl-tool
 tsl-tool: ## build the tsl-tool binary
 	go build ${LDFLAGS} -o tsl-tool -a cmd/tsl-tool/main.go
+
+.PHONY: release-build
+release-build: ## build a release binary and check its baseline ISA
+	go build ${LDFLAGS} -o "$(BINARY)" ./cmd/tsl-tool
+	$(MAKE) check-baseline-isa BINARY="$(BINARY)"
+
+.PHONY: check-baseline-isa
+check-baseline-isa: ## check a binary's baseline instruction set
+	scripts/check-baseline-isa.sh "$(BINARY)"
+
+.PHONY: publish-release
+publish-release: ## create or update a GitHub release from DIR for TAG
+	scripts/publish-release.sh "$(TAG)" "$(DIR)"
+
+.PHONY: test-trust-lists
+test-trust-lists: ## build tsl-tool and test the trust-list scripts with SoftHSM2
+	go build -o tsl-tool ./cmd/tsl-tool
+	scripts/trust-lists/test.sh ./tsl-tool
+
+.PHONY: govulncheck
+govulncheck: ## install and run govulncheck
+	go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+	${GOBIN}/govulncheck ./...
+
+.PHONY: lint
+lint: gosec staticcheck ## run Go security and static analysis
+
+.PHONY: shellcheck
+shellcheck: ## lint shell scripts
+	shellcheck scripts/*.sh scripts/trust-lists/*.sh
 
 .PHONY: clean
 clean: ## remove temporary files
@@ -65,17 +101,20 @@ gen-lote: ## generate TS 119 602 (LoTE) XML types from xsd
 	sed -i 's/*NonEmptyString/*NonEmptyString `xml:",chardata"`/g' pkg/etsi119602/xmltypes/*.xsd.go
 	sed -i '/^type AnyType struct {/{n;s/^}$$/\tContent string `xml:",chardata"`\n}/}' pkg/etsi119602/xmltypes/1960201_xsd_schema.xsd.go
 
-gosec:
+.PHONY: gosec
+gosec: ## run gosec
 	$(info Run gosec)
 	# G107 is excluded because where http.Get(url) is used the url can't be a constant.
 	gosec -exclude=G107 -color -nosec -tests ./...
 
-staticcheck:
+.PHONY: staticcheck
+staticcheck: ## run staticcheck
 	$(info Run staticcheck)
 	staticcheck ./...
 
 
-vscode:
+.PHONY: vscode
+vscode: ## install development tools
 	$(info Install APT packages)
 	sudo apt-get update && sudo apt-get install -y \
 		protobuf-compiler \
