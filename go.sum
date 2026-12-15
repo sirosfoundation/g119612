@@ -37,6 +37,8 @@ github.com/sirosfoundation/go-cryptoutil v0.10.0 h1:zdlxo9cfqB5h9FUjO8Ux5R7grYlZ
 github.com/sirosfoundation/go-cryptoutil v0.10.0/go.mod h1:6JWcg/wLtALH2x6Hofa6VYX4b6XKiMNfXAVjp4yv9CA=
 github.com/sirosfoundation/go-cryptoutil/brainpool v0.10.0 h1:Vq7uWEk/1a10yDFZMoZoGYSnH1vOZL8Fuh3Cukpd5eo=
 github.com/sirosfoundation/go-cryptoutil/brainpool v0.10.0/go.mod h1:33wJuFE5FKWRT4kShbAk+PLq2QLXj8voarU9wl/YUZ4=
+github.com/sirosfoundation/go-cryptoutil/pkcs11pool v0.12.0 h1:b85x7FPWiE/+2q04jFhW6OchmEgjGqnEO5EX0onNVq4=
+github.com/sirosfoundation/go-cryptoutil/pkcs11pool v0.12.0/go.mod h1:PwoYYR9iWEZHnzvE5IM5xayE0my3MB+pFaYvkY9Xl1Q=
 github.com/sirosfoundation/goxmldsig v1.6.0-siros3 h1:U+PDYpybkwWFLKlZ5DyiLZ4wM4SXg2N50WI/6j4iAvQ=
 github.com/sirosfoundation/goxmldsig v1.6.0-siros3/go.mod h1:qaraNkcCFPSa6qK4nv/qHLniVUiAAN492SfQL/p+bJs=
 github.com/sirosfoundation/signedxml v1.4.0-siros1 h1:+d+j6AQxu9CNylGkmPbUAUdEYny6gvXZxFnuvrPViHk=

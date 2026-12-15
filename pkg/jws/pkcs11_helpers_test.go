@@ -112,14 +112,14 @@ func TestPKCS11Signer_Close(t *testing.T) {
 	signer := NewPKCS11Signer(nil, "k", "c")
 	err := signer.Close()
 	assert.NoError(t, err)
-	assert.Nil(t, signer.context)
+	assert.Nil(t, signer.key)
 }
 
 func TestPKCS11Signer_Sign_EmptyConfig(t *testing.T) {
 	// Use an empty (but non-nil) config to avoid a nil-pointer panic
-	// inside crypto11.Configure. The module path is intentionally invalid.
+	// when opening the token. The module path is intentionally invalid.
 	signer := NewPKCS11Signer(&crypto11.Config{Path: "/nonexistent/pkcs11.so"}, "k", "c")
 	_, err := signer.Sign([]byte("test"))
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to configure PKCS#11 context")
+	assert.Contains(t, err.Error(), "PKCS#11")
 }
