@@ -2,6 +2,7 @@ package dsig
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
@@ -52,7 +53,9 @@ func (fs *FileSigner) SetXAdES(enabled bool) {
 // This method loads the certificate and private key from files,
 // creates an XML digital signature, and returns the signed XML document.
 //
-// The method supports both PKCS#1 and PKCS#8 formatted private keys.
+// RSA keys (PKCS#1 or PKCS#8) and ECDSA keys on P-256, P-384 and P-521
+// (PKCS#8 or SEC 1) are supported. For ECDSA the signature method and digest
+// follow the curve.
 //
 // Parameters:
 //   - xmlData: Raw XML bytes to sign
@@ -61,66 +64,74 @@ func (fs *FileSigner) SetXAdES(enabled bool) {
 //   - The signed XML document as bytes
 //   - An error if reading files, parsing certificates/keys, or signing fails
 func (fs *FileSigner) Sign(xmlData []byte) ([]byte, error) {
-	// Load the certificate and private key
-	certData, err := os.ReadFile(fs.CertFile)
+	cert, key, err := fs.loadKeyPair()
 	if err != nil {
-		return nil, fmt.Errorf("failed to read certificate file: %w", err)
-	}
-
-	keyData, err := os.ReadFile(fs.KeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read key file: %w", err)
-	}
-
-	// Parse the certificate
-	certBlock, _ := pem.Decode(certData)
-	if certBlock == nil {
-		return nil, fmt.Errorf("failed to decode certificate PEM")
-	}
-
-	cert, err := x509.ParseCertificate(certBlock.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse certificate: %w", err)
-	}
-
-	// Parse the private key
-	keyBlock, _ := pem.Decode(keyData)
-	if keyBlock == nil {
-		return nil, fmt.Errorf("failed to decode key PEM")
-	}
-
-	// Try to parse the key in different formats
-	var privateKey *rsa.PrivateKey
-	var privateKeyAny interface{}
-
-	// Try PKCS1 format
-	privateKey, err = x509.ParsePKCS1PrivateKey(keyBlock.Bytes)
-	if err != nil {
-		// Try PKCS8 format
-		privateKeyAny, err = x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse private key: %w", err)
-		}
-
-		var ok bool
-		privateKey, ok = privateKeyAny.(*rsa.PrivateKey)
-		if !ok {
-			return nil, fmt.Errorf("private key is not RSA")
-		}
+		return nil, err
 	}
 
 	// Use XAdES-B-B signing if enabled
 	if fs.xades {
-		return SignXMLWithXAdES(xmlData, privateKey, cert)
+		return SignXMLWithXAdES(xmlData, key, cert)
 	}
 
 	// Fall back to plain XML-DSIG
-	keyStore := &fileKeyStore{
-		cert: cert,
-		key:  privateKey,
+	if rsaKey, ok := key.(*rsa.PrivateKey); ok {
+		return SignXMLWithKeyStore(xmlData, &fileKeyStore{cert: cert, key: rsaKey})
+	}
+	return signXMLPlainECDSA(xmlData, key, []*x509.Certificate{cert})
+}
+
+// loadKeyPair reads the certificate and the private key, which must be RSA
+// (PKCS#1 or PKCS#8) or ECDSA on P-256, P-384 or P-521 (PKCS#8 or SEC 1), and
+// must belong to the certificate.
+func (fs *FileSigner) loadKeyPair() (*x509.Certificate, crypto.Signer, error) {
+	certData, err := os.ReadFile(fs.CertFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read certificate file: %w", err)
+	}
+	keyData, err := os.ReadFile(fs.KeyFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read key file: %w", err)
 	}
 
-	return SignXMLWithKeyStore(xmlData, keyStore)
+	certBlock, _ := pem.Decode(certData)
+	if certBlock == nil {
+		return nil, nil, fmt.Errorf("failed to decode certificate PEM")
+	}
+	cert, err := x509.ParseCertificate(certBlock.Bytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to parse certificate: %w", err)
+	}
+
+	keyBlock, _ := pem.Decode(keyData)
+	if keyBlock == nil {
+		return nil, nil, fmt.Errorf("failed to decode key PEM")
+	}
+	var parsed any
+	if k, err := x509.ParsePKCS1PrivateKey(keyBlock.Bytes); err == nil {
+		parsed = k
+	} else if k, err := x509.ParseECPrivateKey(keyBlock.Bytes); err == nil {
+		parsed = k
+	} else if parsed, err = x509.ParsePKCS8PrivateKey(keyBlock.Bytes); err != nil {
+		return nil, nil, fmt.Errorf("failed to parse private key: %w", err)
+	}
+
+	var key crypto.Signer
+	switch k := parsed.(type) {
+	case *rsa.PrivateKey:
+		key = k
+	case *ecdsa.PrivateKey:
+		if _, _, err := signatureAlgorithm(&k.PublicKey); err != nil {
+			return nil, nil, err
+		}
+		key = k
+	default:
+		return nil, nil, fmt.Errorf("private key type %T is not supported: use RSA or ECDSA", parsed)
+	}
+	if pub, ok := key.Public().(interface{ Equal(crypto.PublicKey) bool }); !ok || !pub.Equal(cert.PublicKey) {
+		return nil, nil, fmt.Errorf("private key does not match the certificate")
+	}
+	return cert, key, nil
 }
 
 // fileKeyStore implements the xmldsig.X509KeyStore interface.

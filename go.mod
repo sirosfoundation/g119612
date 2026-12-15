@@ -10,8 +10,8 @@ require (
 	github.com/h2non/gock v1.2.0
 	github.com/moov-io/signedxml v1.2.3
 	github.com/russellhaering/goxmldsig v1.5.0
-	github.com/sirosfoundation/go-cryptoutil v0.7.2
-	github.com/sirosfoundation/go-cryptoutil/brainpool v0.7.2
+	github.com/sirosfoundation/go-cryptoutil v0.10.0
+	github.com/sirosfoundation/go-cryptoutil/brainpool v0.10.0
 	github.com/sirupsen/logrus v1.10.2
 	github.com/stretchr/testify v1.12.1
 	gopkg.in/yaml.v3 v3.0.1
