@@ -13,8 +13,12 @@ package selfsign
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"math/big"
 	"testing"
 	"time"
 
@@ -72,12 +76,14 @@ func TestSelfSignCertificate(t *testing.T) {
 		return c
 	}
 
-	// This is the regression this whole file exists for. GenerateAndImportTestCert
-	// sets the token up the way the documented shell recipe does: generate a key
-	// pair in the token, then mint a certificate over a separate, throwaway key
-	// and load that. Certificate and signing key then describe different keys,
-	// and every signature produced is unverifiable by anyone holding the
-	// certificate — with no error at signing time.
+	// This is the regression this whole file exists for. Set the token up the
+	// way the old shell recipe did: a key pair in the token, and a certificate
+	// minted over a separate, throwaway key stored next to it. Certificate and
+	// signing key then describe different keys, and every signature produced is
+	// unverifiable by anyone holding the certificate — with no error at signing
+	// time.
+	replaceWithForeignCert(t, ctx)
+
 	t.Run("fixture starts out mismatched", func(t *testing.T) {
 		assert.False(t, tokenKey.Equal(tokenCert(t).PublicKey),
 			"expected the fixture's certificate to disagree with the token key")
@@ -186,4 +192,25 @@ func TestSelfSignCertificateValidatesInput(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+// replaceWithForeignCert swaps the token certificate for one that certifies a
+// throwaway key instead of the token key.
+func replaceWithForeignCert(t *testing.T, ctx *crypto11.Context) {
+	t.Helper()
+	foreign, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "Foreign Key"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, foreign.Public(), foreign)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	require.NoError(t, ctx.DeleteCertificate(selfSignKeyIDBytes, []byte(selfSignCertLabel), nil))
+	require.NoError(t, ctx.ImportCertificateWithLabel(selfSignKeyIDBytes, []byte(selfSignCertLabel), cert))
 }
