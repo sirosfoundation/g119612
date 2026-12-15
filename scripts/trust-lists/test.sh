@@ -100,6 +100,71 @@ verify_xml() { # <xml> <id-attr>
 }
 seq_of() { jq -r '.LoTE.ListAndSchemeInformation.LoTESequenceNumber' "$1"; }
 
+export PKCS11_CONFIG_ENV=SOFTHSM2_CONF KEY_ID=0a ANCHOR_URLS=
+export PKCS11_MODULE="$MODULE" TOKEN_LABEL=lists KEY_LABEL=list-key PUBLISHED_URL=
+check_inputs() { "$HERE/check-inputs.sh" "$L" "$1" "$T" >"$T/check.log" 2>&1; }
+refuse_input() {
+  if check_inputs "$T/signer.pem"; then fail "$1 accepted"; fi
+  grep -q "$2" "$T/check.log" || { cat "$T/check.log"; fail "wrong refusal for $1"; }
+  ok "$1 refused"
+}
+check_inputs "$T/signer.pem" || fail "valid inputs refused"
+grep -Fx "SIGNER=$T/signer.pem" "$T/check.log" >/dev/null || fail "signer path missing"
+ln -s "$T/anchor.pem" "$L/providers-list/link"
+refuse_input "list symlink" "symbolic links"
+rm "$L/providers-list/link"
+KEY_ID=xyz refuse_input "non-hex key ID" "key-id must be hex"
+PKCS11_CONFIG_ENV=OTHER refuse_input "unknown config environment" "pkcs11-config-env"
+ANCHOR_URLS='{"type":"http://example.org/cert"}' refuse_input "non-HTTPS anchor" "anchors must map"
+ANCHOR_URLS='["https://example.org/cert"]' refuse_input "non-object anchors" "anchors must map"
+if check_inputs "$T/missing.pem"; then fail "missing signer accepted"; fi
+grep -q 'is missing' "$T/check.log" || fail "wrong missing signer refusal"
+ln -s "$T/signer.pem" "$T/link.pem"
+if check_inputs "$T/link.pem"; then fail "symlinked signer accepted"; fi
+grep -q 'is missing' "$T/check.log" || fail "wrong symlinked signer refusal"
+ok "missing and symlinked signers refused"
+
+stage="$T/stage"
+mkdir "$T/empty"
+if "$HERE/sign-all.sh" "$T/empty" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1; then fail "empty lists accepted"; fi
+grep -q 'no lists' "$T/all.log" || { cat "$T/all.log"; fail "wrong empty lists refusal"; }
+ok "empty lists refused"
+for pin in '12;34' '12#34' '12?34' '12%34' $'12\00134'; do
+  if PKCS11_PIN="$pin" "$HERE/sign-all.sh" "$L" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1; then fail "invalid PIN accepted"; fi
+  grep -q 'PKCS11_PIN holds a character' "$T/all.log" || fail "wrong PIN refusal"
+done
+ok "URI-breaking and control characters in PIN refused"
+
+"$HERE/sign-all.sh" "$L" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1 || { cat "$T/all.log"; fail "sign-all failed"; }
+for f in providers.json providers.json.jws providers.xml tsl.json tsl.json.jws tsl.xml signer.pem; do
+  [ -f "$stage/$f" ] || fail "sign-all missing $f"
+done
+cmp "$T/signer.pem" "$stage/signer.pem" || fail "sign-all signer differs"
+verify_jws "$stage/providers.json.jws" "$stage/signer.pem" SHA384 || fail "staged LoTE signature invalid"
+verify_xml "$stage/tsl.xml" TrustServiceStatusList || fail "staged TSL signature invalid"
+ok "sign-all stages multiple signed lists and signer"
+
+mkdir "$T/collisions"
+cp -r "$L/providers-list" "$T/collisions/first"
+cp -r "$L/providers-list" "$T/collisions/second"
+if "$HERE/sign-all.sh" "$T/collisions" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1; then fail "duplicate output accepted"; fi
+grep -q 'both publish' "$T/all.log" || { cat "$T/all.log"; fail "wrong collision refusal"; }
+ok "duplicate output refused"
+
+# A stubbed list publisher exercises the reserved signer.pem name.
+mkdir "$T/stubs"
+cp "$HERE/sign-all.sh" "$T/stubs/"
+cp "$HERE/check-signer.sh" "$HERE/hsm-audit-drain.sh" "$T/stubs/"
+cat > "$T/stubs/sign-list.sh" <<'EOF'
+#!/usr/bin/env bash
+touch "$2/signer.pem"
+EOF
+chmod +x "$T/stubs/sign-list.sh"
+rm -rf "$T/collisions/second"
+if "$T/stubs/sign-all.sh" "$T/collisions" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1; then fail "signer.pem output accepted"; fi
+grep -q 'publishes signer.pem' "$T/all.log" || { cat "$T/all.log"; fail "wrong signer.pem refusal"; }
+ok "reserved signer.pem output refused"
+
 printf '{"http://uri.etsi.org/19602/LoTEType/EUWRPACProvidersList":"%s"}' "$T/anchor.pem" > "$T/anchors.json"
 
 # LoTE, with anchors.
