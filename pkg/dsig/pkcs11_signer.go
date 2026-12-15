@@ -2,6 +2,7 @@ package dsig
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -214,6 +215,9 @@ func (ps *PKCS11Signer) Sign(xmlData []byte) ([]byte, error) {
 	}
 
 	// Fall back to plain XML-DSIG
+	if _, ok := privateKey.Public().(*ecdsa.PublicKey); ok {
+		return signXMLPlainECDSA(xmlData, privateKey, chain)
+	}
 	pkcs11Signer, err := xmldsig.NewPKCS11Signer(privateKey, chain[0].Raw, crypto.SHA256)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create PKCS11Signer: %w", err)
