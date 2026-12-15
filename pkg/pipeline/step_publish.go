@@ -71,8 +71,12 @@ func PublishTSL(pl *Pipeline, ctx *Context, args ...string) (*Context, error) {
 		return ctx, fmt.Errorf("invalid output directory: %w", err)
 	}
 
-	// Create a signer if signer configuration is provided
+	// Create a signer if signer configuration is provided. Arguments after the
+	// directory configure a signer unless the first is a tree: option; once
+	// given, they must produce one, so a list is never published unsigned by
+	// mistake.
 	var signer dsig.XMLSigner
+	signerRequested := len(args) >= 2 && !strings.HasPrefix(strings.TrimSpace(args[1]), "tree:")
 
 	// Check if this is a file-based signer (with certificate and key files)
 	if len(args) >= 3 && !strings.HasPrefix(args[1], "pkcs11:") {
@@ -90,36 +94,37 @@ func PublishTSL(pl *Pipeline, ctx *Context, args ...string) (*Context, error) {
 
 	// Check if this is a PKCS#11 signer configuration
 	if len(args) >= 2 && strings.HasPrefix(args[1], "pkcs11:") {
-		// This is just a placeholder for how you might parse PKCS#11 configuration
-		// In a real implementation, you would parse the URI and extract module path,
-		// token label, key ID, etc.
 		pkcs11Config := dsig.ExtractPKCS11Config(args[1])
-		if pkcs11Config != nil {
-			keyLabel := "default-key"
-			certLabel := "default-cert"
-			certFile := ""
-			keyID := "01" // Default key ID
-			if len(args) >= 3 {
-				keyLabel = args[2]
-			}
-			if len(args) >= 4 {
-				var err error
-				if certLabel, certFile, err = parsePKCS11CertArg(args[3]); err != nil {
-					return ctx, err
-				}
-			}
-			if len(args) >= 5 {
-				keyID = args[4]
-			}
-			pkcs11Signer := dsig.NewPKCS11Signer(pkcs11Config, keyLabel, certLabel)
-			if certFile != "" {
-				pkcs11Signer.SetCertFile(certFile)
-			}
-			pkcs11Signer.SetKeyID(keyID)
-			pkcs11Signer.SetXAdES(xadesEnabled)
-			defer closeSigner(pkcs11Signer)
-			signer = pkcs11Signer
+		if pkcs11Config == nil {
+			return ctx, fmt.Errorf("invalid PKCS#11 URI in publish signer argument")
 		}
+		keyLabel := "default-key"
+		certLabel := "default-cert"
+		certFile := ""
+		keyID := "01" // Default key ID
+		if len(args) >= 3 {
+			keyLabel = args[2]
+		}
+		if len(args) >= 4 {
+			var err error
+			if certLabel, certFile, err = parsePKCS11CertArg(args[3]); err != nil {
+				return ctx, err
+			}
+		}
+		if len(args) >= 5 {
+			keyID = args[4]
+		}
+		pkcs11Signer := dsig.NewPKCS11Signer(pkcs11Config, keyLabel, certLabel)
+		if certFile != "" {
+			pkcs11Signer.SetCertFile(certFile)
+		}
+		pkcs11Signer.SetKeyID(keyID)
+		pkcs11Signer.SetXAdES(xadesEnabled)
+		defer closeSigner(pkcs11Signer)
+		signer = pkcs11Signer
+	}
+	if signerRequested && signer == nil {
+		return ctx, fmt.Errorf("publish signer arguments need a certificate and key path, or a pkcs11: URI")
 	}
 	info, err := os.Stat(dirPath)
 	if err != nil {

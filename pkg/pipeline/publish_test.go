@@ -438,7 +438,9 @@ func TestPublishStep_PKCS11SignerMinimalArgs(t *testing.T) {
 	assert.Error(t, err) // Will fail due to no HSM, but exercises code path
 }
 
-// TestPublishStep_TreeWithNonTreeArg tests tree publishing with non-tree second argument
+// TestPublishStep_TreeWithNonTreeArg: a second argument that is neither a
+// tree: option nor a signer configuration is refused, and nothing is written
+// (it used to publish the lists unsigned).
 func TestPublishStep_TreeWithNonTreeArg(t *testing.T) {
 	outputDir, err := os.MkdirTemp("", "test-non-tree-arg-*")
 	assert.NoError(t, err)
@@ -458,14 +460,46 @@ func TestPublishStep_TreeWithNonTreeArg(t *testing.T) {
 		Logger: logging.NewLogger(logging.DebugLevel),
 	}
 
-	// Second argument is not a tree format - should use flat mode
 	_, err = PublishTSL(pl, ctx, outputDir, "some-other-arg")
-	assert.NoError(t, err)
+	assert.Error(t, err)
 
-	// Files should be in root directory
 	files, err := os.ReadDir(outputDir)
 	assert.NoError(t, err)
-	assert.GreaterOrEqual(t, len(files), 1)
+	assert.Empty(t, files)
+}
+
+// A pkcs11: signer argument that cannot be parsed fails the step, and no list
+// is written unsigned (#87). Both the legacy stack and the tree path.
+func TestPublishStep_MalformedPKCS11URIFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  func() *Context
+	}{
+		{"legacy stack", func() *Context {
+			ctx := &Context{}
+			ctx.EnsureTSLStack()
+			ctx.TSLs.Push(generateTSL("Test Service", "http://test.com/type", []string{TestCertBase64}))
+			return ctx
+		}},
+		{"tree", func() *Context {
+			ctx := &Context{}
+			ctx.EnsureTSLTrees()
+			ctx.TSLTrees.Push(FromSlice([]*etsi119612.TSL{generateTSL("Test Service", "http://test.com/type", []string{TestCertBase64})}))
+			return ctx
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outputDir := t.TempDir()
+			pl := &Pipeline{Logger: logging.NewLogger(logging.DebugLevel)}
+			for _, uri := range []string{"pkcs11:", "pkcs11://not-opaque"} {
+				_, err := PublishTSL(pl, tc.ctx(), outputDir, uri, "key-label", "cert-label")
+				assert.Error(t, err, uri)
+			}
+			files, err := os.ReadDir(outputDir)
+			assert.NoError(t, err)
+			assert.Empty(t, files)
+		})
+	}
 }
 
 // TestPublishStep_TreeEmptyFormat tests tree publishing with empty tree format
