@@ -139,6 +139,25 @@ ok "missing and symlinked signers refused"
 
 stage="$T/stage"
 mkdir "$T/empty"
+if "$HERE/sign-all.sh" "$L" "$T/signer.pem" "$L" >"$T/all.log" 2>&1; then fail "lists directory accepted as stage"; fi
+grep -q 'stage path overlaps' "$T/all.log" || { cat "$T/all.log"; fail "wrong lists-stage overlap refusal"; }
+[ -f "$L/providers-list/scheme.yaml" ] || fail "lists-stage overlap deleted source lists"
+ok "lists directory refused as stage without deleting inputs"
+
+mkdir -p "$T/lists-parent/lists/one"
+printf 'schemeName: [{language: en, value: Test}]\n' > "$T/lists-parent/lists/one/scheme.yaml"
+if "$HERE/sign-all.sh" "$T/lists-parent/lists" "$T/signer.pem" "$T/lists-parent" >"$T/all.log" 2>&1; then fail "lists ancestor accepted as stage"; fi
+grep -q 'stage path overlaps' "$T/all.log" || { cat "$T/all.log"; fail "wrong lists-ancestor overlap refusal"; }
+[ -f "$T/lists-parent/lists/one/scheme.yaml" ] || fail "lists-ancestor overlap deleted source lists"
+ok "lists ancestor refused as stage without deleting inputs"
+
+mkdir "$T/signer-parent"
+cp "$T/signer.pem" "$T/signer-parent/signer.pem"
+if "$HERE/sign-all.sh" "$T/empty" "$T/signer-parent/signer.pem" "$T/signer-parent" >"$T/all.log" 2>&1; then fail "signer ancestor accepted as stage"; fi
+grep -q 'stage path overlaps' "$T/all.log" || { cat "$T/all.log"; fail "wrong signer-ancestor overlap refusal"; }
+[ -f "$T/signer-parent/signer.pem" ] || fail "signer-ancestor overlap deleted signer certificate"
+ok "signer ancestor refused as stage without deleting certificate"
+
 if "$HERE/sign-all.sh" "$T/empty" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1; then fail "empty lists accepted"; fi
 grep -q 'no lists' "$T/all.log" || { cat "$T/all.log"; fail "wrong empty lists refusal"; }
 ok "empty lists refused"

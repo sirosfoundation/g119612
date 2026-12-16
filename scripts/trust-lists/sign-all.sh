@@ -12,6 +12,20 @@ error() {
   else echo "error: $*" >&2; fi
 }
 
+LISTS="$(cd "$LISTS" 2>/dev/null && pwd -P)" || { error "lists directory does not exist"; exit 1; }
+STAGE_PATH="$(realpath -m -- "$STAGE")" || { error "cannot resolve stage path"; exit 1; }
+SIGNER_PATH="$(realpath -e -- "$SIGNER")" || { error "signer certificate does not exist"; exit 1; }
+paths_overlap() {
+  local first=$1 second=$2
+  [[ "$first" == "$second" || "$second" == "/" || "$first" == "$second/"* ||
+    "$first" == "/" || "$second" == "$first/"* ]]
+}
+if paths_overlap "$STAGE_PATH" "$LISTS" || paths_overlap "$STAGE_PATH" "$SIGNER" ||
+    paths_overlap "$STAGE_PATH" "$SIGNER_PATH"; then
+  error "stage path overlaps the lists directory or signer certificate"
+  exit 1
+fi
+
 [ -n "${PKCS11_PIN:-}" ] || { error "PKCS11_PIN is not set in environment ${ENVIRONMENT:-}"; exit 1; }
 case "$PKCS11_PIN" in *[\;\#\?%]*|*[[:cntrl:]]*)
   error "PKCS11_PIN holds a character a PKCS#11 URI cannot carry here (; # ? % or a control character)"; exit 1 ;;
