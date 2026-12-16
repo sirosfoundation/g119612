@@ -171,7 +171,26 @@ func (h *SoftHSMTestHelper) GenerateAndImportTestCert(keyLabel, certLabel, keyID
 	// Create temporary certificate file
 	certFile := filepath.Join(h.TokenDir, "cert.pem")
 
-	// Generate a temporary key for certificate creation
+	// Read the token key's public key: the certificate must certify it.
+	pubFile := filepath.Join(h.TokenDir, "pub.der")
+	cmd = exec.Command("pkcs11-tool", "--module", h.LibPath,
+		"--token-label", h.TokenName,
+		"--login", "--pin", h.UserPIN,
+		"--read-object", "--type", "pubkey", "--id", keyID,
+		"--output-file", pubFile)
+	if output, err = cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to read the token public key: %w, output: %s", err, output)
+	}
+	pubDER, err := os.ReadFile(pubFile)
+	if err != nil {
+		return fmt.Errorf("failed to read the token public key file: %w", err)
+	}
+	tokenPub, err := x509.ParsePKIXPublicKey(pubDER)
+	if err != nil {
+		return fmt.Errorf("failed to parse the token public key: %w", err)
+	}
+
+	// A throwaway issuer key signs the certificate over the token key.
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return fmt.Errorf("failed to generate temporary private key: %w", err)
@@ -198,7 +217,7 @@ func (h *SoftHSMTestHelper) GenerateAndImportTestCert(keyLabel, certLabel, keyID
 		BasicConstraintsValid: true,
 	}
 
-	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &privateKey.PublicKey, privateKey)
+	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, tokenPub, privateKey)
 	if err != nil {
 		return fmt.Errorf("failed to create certificate: %w", err)
 	}

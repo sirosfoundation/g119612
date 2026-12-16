@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ThalesGroup/crypto11"
+	"github.com/sirosfoundation/g119612/pkg/utils/tokenkey"
 )
 
 // SelfSignedCertOptions configures SelfSignCertificate.
@@ -60,66 +61,76 @@ func SelfSignCertificate(config *crypto11.Config, opts SelfSignedCertOptions) (*
 		return nil, nil, fmt.Errorf("failed to convert key ID to bytes: %w", err)
 	}
 
-	ctx, err := crypto11.Configure(config)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to configure PKCS#11 context: %w", err)
-	}
-	defer func() { _ = ctx.Close() }()
-
-	signer, err := ctx.FindKeyPair(idBytes, []byte(opts.KeyLabel))
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to find key pair with label %q and ID %q: %w",
-			opts.KeyLabel, opts.KeyID, err)
-	}
-	if signer == nil {
-		return nil, nil, fmt.Errorf("no key pair with label %q and ID %q in token",
-			opts.KeyLabel, opts.KeyID)
-	}
-
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to generate serial number: %w", err)
-	}
-
-	now := time.Now().UTC()
-	tmpl := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               opts.Subject,
-		Issuer:                opts.Subject,
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(opts.Validity),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-	}
-
-	// The public key comes from the token's key pair, and the token signs.
-	// That is what ties the certificate to the key that will actually sign.
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, signer.Public(), signer)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create certificate: %w", err)
-	}
-
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to parse generated certificate: %w", err)
-	}
-
-	// Refuse to hand back a certificate that does not match its own key. This
-	// is the invariant the whole function exists to guarantee.
-	if err := cert.CheckSignatureFrom(cert); err != nil {
-		return nil, nil, fmt.Errorf("generated certificate does not verify against its own key: %w", err)
-	}
-
-	if opts.CertLabel != "" {
-		// Drop any prior certificate under this label/ID so a stale one cannot
-		// be picked up instead. Absence is fine.
-		if err := ctx.DeleteCertificate(idBytes, []byte(opts.CertLabel), nil); err != nil {
-			return nil, nil, fmt.Errorf("failed to remove existing certificate %q: %w", opts.CertLabel, err)
+	// crypto11 keeps its own record of initialized modules, so it must not
+	// share the module with an open signing key in this process.
+	var der []byte
+	var cert *x509.Certificate
+	err = tokenkey.Exclusive(config.Path, func() error {
+		ctx, err := crypto11.Configure(config)
+		if err != nil {
+			return fmt.Errorf("failed to configure PKCS#11 context: %w", err)
 		}
-		if err := ctx.ImportCertificateWithLabel(idBytes, []byte(opts.CertLabel), cert); err != nil {
-			return nil, nil, fmt.Errorf("failed to import certificate %q into token: %w", opts.CertLabel, err)
+		defer func() { _ = ctx.Close() }()
+
+		signer, err := ctx.FindKeyPair(idBytes, []byte(opts.KeyLabel))
+		if err != nil {
+			return fmt.Errorf("failed to find key pair with label %q and ID %q: %w",
+				opts.KeyLabel, opts.KeyID, err)
 		}
+		if signer == nil {
+			return fmt.Errorf("no key pair with label %q and ID %q in token",
+				opts.KeyLabel, opts.KeyID)
+		}
+
+		serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+		if err != nil {
+			return fmt.Errorf("failed to generate serial number: %w", err)
+		}
+
+		now := time.Now().UTC()
+		tmpl := &x509.Certificate{
+			SerialNumber:          serial,
+			Subject:               opts.Subject,
+			Issuer:                opts.Subject,
+			NotBefore:             now.Add(-time.Hour),
+			NotAfter:              now.Add(opts.Validity),
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		}
+
+		// The public key comes from the token's key pair, and the token signs.
+		// That is what ties the certificate to the key that will actually sign.
+		der, err = x509.CreateCertificate(rand.Reader, tmpl, tmpl, signer.Public(), signer)
+		if err != nil {
+			return fmt.Errorf("failed to create certificate: %w", err)
+		}
+
+		cert, err = x509.ParseCertificate(der)
+		if err != nil {
+			return fmt.Errorf("failed to parse generated certificate: %w", err)
+		}
+
+		// Refuse to hand back a certificate that does not match its own key. This
+		// is the invariant the whole function exists to guarantee.
+		if err := cert.CheckSignatureFrom(cert); err != nil {
+			return fmt.Errorf("generated certificate does not verify against its own key: %w", err)
+		}
+
+		if opts.CertLabel != "" {
+			// Drop any prior certificate under this label/ID so a stale one cannot
+			// be picked up instead. Absence is fine.
+			if err := ctx.DeleteCertificate(idBytes, []byte(opts.CertLabel), nil); err != nil {
+				return fmt.Errorf("failed to remove existing certificate %q: %w", opts.CertLabel, err)
+			}
+			if err := ctx.ImportCertificateWithLabel(idBytes, []byte(opts.CertLabel), cert); err != nil {
+				return fmt.Errorf("failed to import certificate %q into token: %w", opts.CertLabel, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})

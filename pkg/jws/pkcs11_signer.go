@@ -13,14 +13,14 @@ import (
 
 	"github.com/ThalesGroup/crypto11"
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/sirosfoundation/g119612/pkg/utils/x509util"
+	"github.com/sirosfoundation/g119612/pkg/utils/tokenkey"
 )
 
 // PKCS11Signer signs JSON payloads using a PKCS#11 hardware token.
 // By default it produces JAdES-B-B compliant signatures.
 type PKCS11Signer struct {
 	config    *crypto11.Config
-	context   *crypto11.Context
+	key       *tokenkey.Key
 	keyLabel  string
 	certLabel string
 	certFile  string
@@ -42,6 +42,10 @@ func NewPKCS11Signer(config *crypto11.Config, keyLabel, certLabel string) *PKCS1
 
 // SetKeyID sets the hex ID for key and certificate lookups.
 func (s *PKCS11Signer) SetKeyID(id string) {
+	if id != s.keyID {
+		// A key opened under the old ID must not keep signing.
+		_ = s.Close()
+	}
 	s.keyID = id
 }
 
@@ -61,26 +65,13 @@ func (s *PKCS11Signer) SetJAdES(enabled bool) {
 
 // Sign produces a compact JWS serialization of the payload using the HSM key.
 func (s *PKCS11Signer) Sign(payload []byte) (string, error) {
-	if err := s.initialize(); err != nil {
+	key, err := s.openKey()
+	if err != nil {
 		return "", err
 	}
-
-	idBytes, err := hexToBytes(s.keyID)
-	if err != nil {
-		return "", fmt.Errorf("failed to convert key ID to bytes: %w", err)
-	}
-
-	privateKey, err := s.context.FindKeyPair(idBytes, []byte(s.keyLabel))
-	if err != nil {
-		return "", fmt.Errorf("failed to find private key with label %q and ID %q: %w",
-			s.keyLabel, s.keyID, err)
-	}
-	if privateKey == nil {
-		return "", fmt.Errorf("no private key found with label %q and ID %q",
-			s.keyLabel, s.keyID)
-	}
-
-	chain, err := s.certificateChain(idBytes, privateKey)
+	// The certificate, from the file or the token, must certify the key
+	// that signs.
+	chain, err := key.Chain(s.certFile, s.certLabel)
 	if err != nil {
 		return "", err
 	}
@@ -91,9 +82,9 @@ func (s *PKCS11Signer) Sign(payload []byte) (string, error) {
 		return "", err
 	}
 
-	// Wrap crypto11.Signer as jose.OpaqueSigner so go-jose can use it
+	// Wrap the token signer as jose.OpaqueSigner so go-jose can use it
 	opaque := &pkcs11OpaqueSigner{
-		signer: privateKey,
+		signer: key,
 		cert:   cert,
 		alg:    alg,
 	}
@@ -118,26 +109,7 @@ func (s *PKCS11Signer) Sign(payload []byte) (string, error) {
 	return obj.CompactSerialize()
 }
 
-// certificateChain returns the signing certificate, leaf first: from the
-// certificate file when one is set, otherwise from the token by label and ID.
-func (s *PKCS11Signer) certificateChain(idBytes []byte, privateKey crypto11.Signer) ([]*x509.Certificate, error) {
-	if s.certFile != "" {
-		return x509util.LoadCertificateChainForKey(s.certFile, privateKey.Public(),
-			fmt.Sprintf("token key %q (ID %q)", s.keyLabel, s.keyID))
-	}
-	cert, err := s.context.FindCertificate(idBytes, []byte(s.certLabel), nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find certificate with label %q and ID %q: %w",
-			s.certLabel, s.keyID, err)
-	}
-	if cert == nil {
-		return nil, fmt.Errorf("no certificate found with label %q and ID %q",
-			s.certLabel, s.keyID)
-	}
-	return []*x509.Certificate{cert}, nil
-}
-
-// pkcs11OpaqueSigner wraps a crypto11.Signer to implement jose.OpaqueSigner.
+// pkcs11OpaqueSigner wraps a token crypto.Signer to implement jose.OpaqueSigner.
 // go-jose does not accept crypto.Signer directly in its type switch;
 // it requires either a concrete key type or an OpaqueSigner.
 type pkcs11OpaqueSigner struct {
@@ -242,26 +214,32 @@ func parseECDSASignature(derSig []byte) (*big.Int, *big.Int, error) {
 	return sig.R, sig.S, nil
 }
 
-// Close releases any PKCS#11 resources.
+// Close releases the signer's token sessions. The signer can sign again
+// afterwards; it reopens the token on the next Sign.
 func (s *PKCS11Signer) Close() error {
-	if s.context != nil {
-		err := s.context.Close()
-		s.context = nil
-		return err
-	}
-	return nil
-}
-
-func (s *PKCS11Signer) initialize() error {
-	if s.context != nil {
+	if s.key == nil {
 		return nil
 	}
-	ctx, err := crypto11.Configure(s.config)
-	if err != nil {
-		return fmt.Errorf("failed to configure PKCS#11 context: %w", err)
+	err := s.key.Close()
+	s.key = nil
+	return err
+}
+
+// openKey opens the token key on first use and keeps it for later signatures.
+func (s *PKCS11Signer) openKey() (*tokenkey.Key, error) {
+	if s.key != nil {
+		return s.key, nil
 	}
-	s.context = ctx
-	return nil
+	idBytes, err := hexToBytes(s.keyID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to convert key ID to bytes: %w", err)
+	}
+	key, err := tokenkey.Open(s.config, s.keyLabel, idBytes)
+	if err != nil {
+		return nil, err
+	}
+	s.key = key
+	return key, nil
 }
 
 // algorithmForPublicKey determines the JWS signing algorithm from a public key.
