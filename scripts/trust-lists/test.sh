@@ -100,6 +100,108 @@ verify_xml() { # <xml> <id-attr>
 }
 seq_of() { jq -r '.LoTE.ListAndSchemeInformation.LoTESequenceNumber' "$1"; }
 
+export PKCS11_CONFIG_ENV=SOFTHSM2_CONF KEY_ID=0a ANCHOR_URLS=
+export PKCS11_MODULE="$MODULE" TOKEN_LABEL=lists KEY_LABEL=list-key PUBLISHED_URL=
+check_inputs() { "$HERE/check-inputs.sh" "$L" "$1" "$T" >"$T/check.log" 2>&1; }
+refuse_input() {
+  if check_inputs "$T/signer.pem"; then fail "$1 accepted"; fi
+  grep -q "$2" "$T/check.log" || { cat "$T/check.log"; fail "wrong refusal for $1"; }
+  ok "$1 refused"
+}
+check_inputs "$T/signer.pem" || fail "valid inputs refused"
+grep -Fx "SIGNER=$T/signer.pem" "$T/check.log" >/dev/null || fail "signer path missing"
+mkdir "$T/fetch-bin"
+cat > "$T/fetch-bin/curl" <<'EOF'
+#!/usr/bin/env bash
+while [ "$1" != -o ]; do shift; done
+cp "$ANCHOR_CERT" "$2"
+EOF
+chmod +x "$T/fetch-bin/curl"
+PATH="$T/fetch-bin:$PATH" ANCHOR_CERT="$T/anchor.pem" ANCHOR_URLS='{"type":"https://example.org/cert"}' \
+  check_inputs "$T/signer.pem" || { cat "$T/check.log"; fail "HTTPS anchor refused"; }
+grep -Fx "ANCHORS=$T/anchors/anchors.json" "$T/check.log" >/dev/null || fail "anchors path missing"
+[ "$(jq -r '.type' "$T/anchors/anchors.json")" = "$T/anchors/1.pem" ] || fail "anchor mapping missing"
+cmp "$T/anchor.pem" "$T/anchors/1.pem" || fail "fetched anchor differs"
+ok "HTTPS anchor fetched and mapped"
+ln -s "$T/anchor.pem" "$L/providers-list/link"
+refuse_input "list symlink" "symbolic links"
+rm "$L/providers-list/link"
+KEY_ID=xyz refuse_input "non-hex key ID" "key-id must be hex"
+PKCS11_CONFIG_ENV=OTHER refuse_input "unknown config environment" "pkcs11-config-env"
+ANCHOR_URLS='{"type":"http://example.org/cert"}' refuse_input "non-HTTPS anchor" "anchors must map"
+ANCHOR_URLS='["https://example.org/cert"]' refuse_input "non-object anchors" "anchors must map"
+if check_inputs "$T/missing.pem"; then fail "missing signer accepted"; fi
+grep -q 'is missing' "$T/check.log" || fail "wrong missing signer refusal"
+ln -s "$T/signer.pem" "$T/link.pem"
+if check_inputs "$T/link.pem"; then fail "symlinked signer accepted"; fi
+grep -q 'is missing' "$T/check.log" || fail "wrong symlinked signer refusal"
+ok "missing and symlinked signers refused"
+
+stage="$T/stage"
+mkdir "$T/empty"
+if "$HERE/sign-all.sh" "$L" "$T/signer.pem" "$L" >"$T/all.log" 2>&1; then fail "lists directory accepted as stage"; fi
+grep -q 'stage path overlaps' "$T/all.log" || { cat "$T/all.log"; fail "wrong lists-stage overlap refusal"; }
+[ -f "$L/providers-list/scheme.yaml" ] || fail "lists-stage overlap deleted source lists"
+ok "lists directory refused as stage without deleting inputs"
+
+mkdir -p "$T/lists-parent/lists/one"
+printf 'schemeName: [{language: en, value: Test}]\n' > "$T/lists-parent/lists/one/scheme.yaml"
+if "$HERE/sign-all.sh" "$T/lists-parent/lists" "$T/signer.pem" "$T/lists-parent" >"$T/all.log" 2>&1; then fail "lists ancestor accepted as stage"; fi
+grep -q 'stage path overlaps' "$T/all.log" || { cat "$T/all.log"; fail "wrong lists-ancestor overlap refusal"; }
+[ -f "$T/lists-parent/lists/one/scheme.yaml" ] || fail "lists-ancestor overlap deleted source lists"
+ok "lists ancestor refused as stage without deleting inputs"
+
+mkdir "$T/signer-parent"
+cp "$T/signer.pem" "$T/signer-parent/signer.pem"
+if "$HERE/sign-all.sh" "$T/empty" "$T/signer-parent/signer.pem" "$T/signer-parent" >"$T/all.log" 2>&1; then fail "signer ancestor accepted as stage"; fi
+grep -q 'stage path overlaps' "$T/all.log" || { cat "$T/all.log"; fail "wrong signer-ancestor overlap refusal"; }
+[ -f "$T/signer-parent/signer.pem" ] || fail "signer-ancestor overlap deleted signer certificate"
+ok "signer ancestor refused as stage without deleting certificate"
+
+if "$HERE/sign-all.sh" "$T/empty" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1; then fail "empty lists accepted"; fi
+grep -q 'no lists' "$T/all.log" || { cat "$T/all.log"; fail "wrong empty lists refusal"; }
+ok "empty lists refused"
+for pin in '12;34' '12#34' '12?34' '12%34' $'12\00134'; do
+  if PKCS11_PIN="$pin" "$HERE/sign-all.sh" "$L" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1; then fail "invalid PIN accepted"; fi
+  grep -q 'PKCS11_PIN holds a character' "$T/all.log" || fail "wrong PIN refusal"
+done
+ok "URI-breaking and control characters in PIN refused"
+
+"$HERE/sign-all.sh" "$L" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1 || { cat "$T/all.log"; fail "sign-all failed"; }
+for f in providers.json providers.json.jws providers.xml tsl.json tsl.json.jws tsl.xml signer.pem; do
+  [ -f "$stage/$f" ] || fail "sign-all missing $f"
+done
+cmp "$T/signer.pem" "$stage/signer.pem" || fail "sign-all signer differs"
+verify_jws "$stage/providers.json.jws" "$stage/signer.pem" SHA384 || fail "staged LoTE signature invalid"
+verify_xml "$stage/tsl.xml" TrustServiceStatusList || fail "staged TSL signature invalid"
+lotl=("$stage"/*.json)
+[ "${#lotl[@]}" = 3 ] || fail "sign-all did not publish three lists"
+for f in "${lotl[@]}"; do
+  verify_jws "$f.jws" "$stage/signer.pem" SHA384 || fail "staged signature invalid: $f"
+done
+ok "sign-all stages multiple signed lists and signer"
+
+mkdir "$T/collisions"
+cp -r "$L/providers-list" "$T/collisions/first"
+cp -r "$L/providers-list" "$T/collisions/second"
+if "$HERE/sign-all.sh" "$T/collisions" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1; then fail "duplicate output accepted"; fi
+grep -q 'both publish' "$T/all.log" || { cat "$T/all.log"; fail "wrong collision refusal"; }
+ok "duplicate output refused"
+
+# A stubbed list publisher exercises the reserved signer.pem name.
+mkdir "$T/stubs"
+cp "$HERE/sign-all.sh" "$T/stubs/"
+cp "$HERE/check-signer.sh" "$HERE/hsm-audit-drain.sh" "$T/stubs/"
+cat > "$T/stubs/sign-list.sh" <<'EOF'
+#!/usr/bin/env bash
+touch "$2/signer.pem"
+EOF
+chmod +x "$T/stubs/sign-list.sh"
+rm -rf "$T/collisions/second"
+if "$T/stubs/sign-all.sh" "$T/collisions" "$T/signer.pem" "$stage" >"$T/all.log" 2>&1; then fail "signer.pem output accepted"; fi
+grep -q 'publishes signer.pem' "$T/all.log" || { cat "$T/all.log"; fail "wrong signer.pem refusal"; }
+ok "reserved signer.pem output refused"
+
 printf '{"http://uri.etsi.org/19602/LoTEType/EUWRPACProvidersList":"%s"}' "$T/anchor.pem" > "$T/anchors.json"
 
 # LoTE, with anchors.
