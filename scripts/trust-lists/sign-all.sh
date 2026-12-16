@@ -3,7 +3,7 @@ set -euo pipefail
 
 LISTS="${1:?usage: sign-all.sh <lists> <signer> <stage>}"
 SIGNER="${2:?signer missing}"
-SIGNER="$(CDPATH= cd -- "$(dirname -- "$SIGNER")" && pwd -P)/$(basename -- "$SIGNER")"
+SIGNER="$(CDPATH='' cd -- "$(dirname -- "$SIGNER")" && pwd -P)/$(basename -- "$SIGNER")"
 STAGE="${3:?stage missing}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
