@@ -8,7 +8,7 @@ jobs:
     permissions:
       contents: write
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
     - uses: actions/setup-go@v7
       with:
          go-version-file: go.mod
@@ -36,7 +36,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-latest]
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
     - uses: actions/setup-go@v7
       with:
          go-version-file: go.mod
@@ -51,7 +51,7 @@ jobs:
     # The scripts the trust-lists reusable workflow runs, with a P-384 key on SoftHSM2.
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
     - uses: actions/setup-go@v7
       with:
          go-version-file: go.mod
